@@ -1,52 +1,8 @@
-# Graywood VTT — Master Development Backlog & Fix List
+# Graywood VTT — Active Repair & Upgrade Roadmap
 
-## Phase A: Architecture Hardening & Build Cleanups (Immediate)
-- [x] **TKT-01: Vite Native Config Loader Fix**: Replace `__dirname` with `import.meta.dirname` in `frontend/vite.config.ts`.
-- [x] **TKT-02: Chunk Splitting Optimization**:
-  - Make `srdSeedService.ts` dynamic across all importing routes (`+page.svelte`, `Step2Scaffolding.svelte`).
-  - Configure `manualChunks` in `vite.config.ts` for `compendium-data`, `pdfjs-dist`, and `pixi.js` to eliminate chunk warnings (>1000 kB).
-- [x] **TKT-03: Ingestion UI Pipeline Linking**: Ensure parsed `.dd2vtt` files in the desktop dropzone automatically refresh `campaignDirectoryStore` maps list without manual restart.
-
-## Phase B: Milestone 3 — Mobile Companion UI & Sync
-- [x] **TKT-04: Mobile Route Shell (`frontend/src/routes/mobile/+page.svelte`)**:
-  - Responsive, touch-first mobile layout with safe-area-inset padding for iOS/Android.
-  - Virtual keypad PIN entry screen connecting to `/ws/companion`.
-- [x] **TKT-05: Real-Time Mobile State Sync**:
-  - Touch-friendly HP tracking card (+/- 1, +/- 5, damage/heal calculator mode).
-  - Auto-reconnect with exponential backoff on screen sleep or Wi-Fi drops.
-  - Periodic heartbeat ping every 15 seconds.
-- [x] **TKT-06: Mobile Quick Dice Roller**:
-  - Tap-to-roll dice tray (d4 through d20, advantage/disadvantage toggles).
-  - Broadcast rolls to workstation via `RollDice` / `DiceResult`.
-
-## Phase C: Milestone 4 — PixiJS Battlemap & Spatial Engine
-- [x] **TKT-07: Canvas Viewport Controller**: Smooth panning, zoom limits, boundary clamping, and mouse-wheel dampening.
-- [x] **TKT-08: Calibration & Grid Engine**:
-  - Dynamic square, hex, and isometric grid rendering with custom color and opacity controls.
-  - "3x3 Square" calibration drag tool to calculate exact PPI and align non-gridded maps.
-- [x] **TKT-09: Token Management Layer**:
-  - Drag tokens from sidebar/compendium onto the grid.
-  - Automatic grid snapping and size scaling (Medium = 1x1, Large = 2x2, Huge = 3x3).
-  - Overhead health bars and condition indicators.
-- [x] **TKT-10: Dynamic Lighting & Fog of War (Core)**:
-  - Extrude 2D raycasting polygon shadow masks using parsed UVTT `line_of_sight` and `portals`.
-  - Manual DM fog eraser and brush tool for standard image maps.
-
-## Phase D: Milestone 5 — Dual-Screen Projector & Tabletop View
-- [x] **TKT-11: Secondary Window Management**:
-  - Tauri secondary window or `/projector` browser route designed for flat-lying tabletop TV displays.
-- [x] **TKT-12: Perspective Decoupling**:
-  - Strict player-only view: hide GM notes, secret doors, hidden monster tokens, and unrevealed fog.
-- [x] **TKT-13: Tabletop Hardware Tools**:
-  - Quick blackout curtain hotkey (`Ctrl+Shift+B`) for DM prep transitions.
-  - 1-inch physical grid scale calibration slider for TV tabletop accuracy.
-
-## Phase E: Auxiliary Tabletop Engines (Post-Core VTT)
-- [x] **TKT-14: Combat & Turn Tracker**:
-  - Initiative manager with condition tracking (Blinded, Stunned, Concentrating) synchronized to mobile companion devices.
-- [x] **TKT-15: Local Ambience & SFX Mixer**:
-  - Multi-channel Web Audio soundboard playing directly from the campaign `audio/` directory.
-  - Looping atmosphere layers with channel faders and one-shot sound effects triggers.
-- [x] **TKT-16: Markdown Campaign Journal**:
-  - In-app DM scratchpad with automatic compendium entity linking (e.g. `[[Goblin]]` or `[[Fireball]]` hover tooltips).
-  - Player handout broadcaster (one-click push of images/lore to player devices).
+1. [ ] **Setup Wizard Step 2 (Campaign Scaffolding):** Fix `"Failed to select directory: Service Unavailable"`, wire `Browse...` and manual path input, create/verify the 7 subdirectories (`Ingest/Source material/`, `Ingest/Image/`, `Ingest/Audio/`, `Ingest/Video/`, `maps/`, `tokens/`, `audio/`), and connect `"Seed 5e SRD 5.1 Core Rules Baseline"`.
+2. [ ] **WebSocket & Companion Sync:** Fix `CLIENT_HELLO` SQL columns, `AUTH_REQUEST` handling, and `/ws/companion` `UpdateHp` / `CharacterSync` payloads.
+3. [ ] **Core Persistence, Compendium Routing, Map Importer & Repo Hygiene:** Fix `Equipment & Items` rendering `Spells` in the Compendium pane, align `campaignPersistence.ts` with `vtt_battlemat_state`, wire `map-importers` to active maps/scenes, and clean up/ignore `frontend_dump.md` and tracked `frontend/dist/` artifacts.
+4. [ ] **PDF Ingestion & Parsing Rework:** Fix missing-file `.SOURCE` errors, improve multi-column and large-PDF (`140MB–315MB+`) extraction and 5e statblock/entity recognition (avoiding false `"No statblocks found"` on monster books), and harden batch queue routing and error handling.
+5. [ ] **Reference-Backed Upgrades:** Expand SRD seeding past `4`/`8`/`9` counts (`5e-bits/5e-srd-api`, `downfallx/dnd-5e-srd-markdown`), add LAN QR + PIN pairing and Undo/Redo history, add `file-type` upload validation, and apply targeted lazy-addon upgrades (`combat-automation`, `ai-copilot`, `calendar`).
+6. [ ] **Self-Hosting, CI & Real Tests:** Add Docker/Nginx WebSocket and persistent volume configuration plus real CI checks (`tsc`, Vitest, and non-theatre Playwright).
