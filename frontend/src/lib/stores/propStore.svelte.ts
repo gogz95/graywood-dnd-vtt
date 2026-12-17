@@ -3,6 +3,7 @@
 
 import type { CanvasProp, PropLayer } from '../types/prop';
 import { sendWsEvent } from '../../stores/websocketStore';
+import { apiFetch } from '../network/backendHealth';
 
 const DEFAULT_PROP_SIZE = 120; // 2 grid cells @ 60px default
 
@@ -14,8 +15,8 @@ function createPropStore() {
   async function loadProps(mapId: string): Promise<void> {
     activeMapId = mapId;
     try {
-      const res = await fetch(`/api/maps/${encodeURIComponent(mapId)}/props`);
-      if (!res.ok) { props = []; return; }
+      const res = await apiFetch(`/api/maps/${encodeURIComponent(mapId)}/props`);
+      if (!res || !res.ok) { props = []; return; }
       const data = await res.json();
       props = Array.isArray(data) ? data : [];
     } catch {
@@ -26,7 +27,7 @@ function createPropStore() {
   async function saveProps(): Promise<void> {
     if (!activeMapId) return;
     try {
-      await fetch(`/api/maps/${encodeURIComponent(activeMapId)}/props`, {
+      await apiFetch(`/api/maps/${encodeURIComponent(activeMapId)}/props`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(props),
@@ -43,14 +44,19 @@ function createPropStore() {
 
   function addProp(partial: Partial<CanvasProp> & { imageUrl: string; x: number; y: number }): CanvasProp {
     const id = `prop-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const x = Number.isFinite(partial.x) ? partial.x : 0;
+    const y = Number.isFinite(partial.y) ? partial.y : 0;
+    const width = typeof partial.width === 'number' && Number.isFinite(partial.width) ? Math.max(1, partial.width) : DEFAULT_PROP_SIZE;
+    const height = typeof partial.height === 'number' && Number.isFinite(partial.height) ? Math.max(1, partial.height) : DEFAULT_PROP_SIZE;
+    const rotation = typeof partial.rotation === 'number' && Number.isFinite(partial.rotation) ? partial.rotation : 0;
     const newProp: CanvasProp = {
       id,
       imageUrl: partial.imageUrl,
-      x: partial.x,
-      y: partial.y,
-      width: partial.width ?? DEFAULT_PROP_SIZE,
-      height: partial.height ?? DEFAULT_PROP_SIZE,
-      rotation: partial.rotation ?? 0,
+      x,
+      y,
+      width,
+      height,
+      rotation,
       flippedX: partial.flippedX ?? false,
       flippedY: partial.flippedY ?? false,
       zIndex: partial.zIndex ?? props.length,
@@ -101,7 +107,7 @@ function createPropStore() {
 
   /** Rotate selected prop by radians delta. */
   function rotateSelected(deltaRad: number) {
-    if (!selectedPropId) return;
+    if (!selectedPropId || !Number.isFinite(deltaRad)) return;
     const p = props.find((p) => p.id === selectedPropId);
     if (!p || p.isLocked) return;
     updateProp(selectedPropId, { rotation: p.rotation + deltaRad });

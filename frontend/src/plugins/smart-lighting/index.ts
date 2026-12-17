@@ -210,5 +210,8 @@ export const smartLightingPlugin: VttPlugin = {
         triggerTransientFlash('#450a0a', 2500);
       }
     });
+  },
+  onDestroy() {
+    lightingBridge.dispose();
   }
 };

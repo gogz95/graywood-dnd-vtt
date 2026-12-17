@@ -89,16 +89,12 @@ export const dndBeyondPlugin: VttPlugin = {
         const importBtn = root.querySelector('#ddb-import-btn') as HTMLButtonElement;
         const statusBox = root.querySelector('#ddb-status') as HTMLDivElement;
 
-        // Restore cached cobalt token if present
-        if (typeof localStorage !== 'undefined') {
-          const cachedToken = localStorage.getItem('ddb_cobalt_session_token');
-          if (cachedToken) tokenInput.value = cachedToken;
-        }
+        // Restore cached cobalt token from addon namespace if present
+        const cachedToken = context.storage?.get<string>('cobalt_session_token');
+        if (cachedToken) tokenInput.value = cachedToken;
 
         tokenInput.onchange = () => {
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('ddb_cobalt_session_token', tokenInput.value.trim());
-          }
+          context.storage?.set('cobalt_session_token', tokenInput.value.trim());
         };
 
         function showStatus(type: 'success' | 'error' | 'loading', msg: string) {

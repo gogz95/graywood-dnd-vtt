@@ -57,6 +57,16 @@
   import { pluginHost } from '../../services/pluginHost.svelte';
   import type { CanvasPassStage } from '../../types/plugin';
   import AddonSlotHost from '../system/AddonSlotHost.svelte';
+  import { safeStorageGetItem, safeStorageSetItem } from '../../utils/safeStorage';
+  import {
+    clampFinite,
+    computeScreenToWorld,
+    computeWheelZoomViewport,
+    MAX_CANVAS_ZOOM,
+    MAX_PAN_OFFSET,
+    MIN_CANVAS_ZOOM,
+    sanitizeViewportTransform,
+  } from '../../canvas/viewportMath';
 
 
   export interface MapToken {
@@ -80,6 +90,58 @@
     tokens?: MapToken[];
     onTokenMove?: (id: string, gx: number, gy: number) => void;
   } = $props();
+
+  let localTokenSeq = 0;
+  function createTokenId(): string {
+    return `tok-${Date.now()}-${++localTokenSeq}-${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  function mapCanvasTokenToMapToken(t: CanvasToken): MapToken {
+    return {
+      id: t.id,
+      name: t.name,
+      x: t.x,
+      y: t.y,
+      color: t.color,
+      isPlayer: t.isPlayer,
+      hp: t.hp,
+      maxHp: t.maxHp,
+      size: t.sizeInCells || 1,
+      ac: t.ac,
+    };
+  }
+
+  function toCanvasToken(t: MapToken): CanvasToken {
+    return {
+      id: t.id,
+      name: t.name,
+      x: t.x,
+      y: t.y,
+      color: t.color,
+      isPlayer: t.isPlayer,
+      hp: t.hp,
+      maxHp: t.maxHp,
+      ac: t.ac,
+      isVisible: true,
+      conditions: [],
+      isOrbSealed: false,
+      sizeInCells: t.size || 1,
+      sightRadiusFeet: 30,
+    };
+  }
+
+  let hasSeededStoreFromProps = false;
+  $effect(() => {
+    const storeTokens = canvasStore.tokens;
+    if (!hasSeededStoreFromProps) {
+      hasSeededStoreFromProps = true;
+      if (storeTokens.length === 0 && tokens.length > 0) {
+        canvasStore.setTokens(tokens.map(toCanvasToken));
+        return;
+      }
+    }
+    tokens = storeTokens.map(mapCanvasTokenToMapToken);
+  });
 
   // ── Canvas refs & context ──────────────────────────────────────────────────
   let canvasEl = $state<HTMLCanvasElement | null>(null);
@@ -118,7 +180,7 @@
     try {
       const list = await mapsDb.tacticalMaps.toArray();
       availableTacticalMaps = list.map((m) => ({ id: m.id, name: m.name }));
-      const storedId = typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_active_battlemap_id') : null;
+      const storedId = safeStorageGetItem('vtt_active_battlemap_id');
       if (storedId && list.some((m) => m.id === storedId)) {
         activeBattlemapId = storedId;
       } else if (list.length > 0 && !activeBattlemapId) {
@@ -133,9 +195,7 @@
     const targetId = (e.target as HTMLSelectElement).value;
     if (!targetId) return;
     activeBattlemapId = targetId;
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('vtt_active_battlemap_id', targetId);
-    }
+    safeStorageSetItem('vtt_active_battlemap_id', targetId);
     const selected = await mapsDb.tacticalMaps.get(targetId);
     if (selected) {
       if (selected.textureBlob) {
@@ -212,9 +272,34 @@
   let animTime = $state(0);
 
   // ── Viewport transform ─────────────────────────────────────────────────────
-  let vpX    = $state(0);   // pan offset px
-  let vpY    = $state(0);
-  let vpZoom = $state(1.0); // 0.25 – 4.0
+  const initialVp = sanitizeViewportTransform(
+    canvasStore.dmViewport,
+    { x: 0, y: 0, zoom: 1.0 },
+    { minZoom: MIN_CANVAS_ZOOM, maxZoom: MAX_CANVAS_ZOOM, maxOffset: MAX_PAN_OFFSET }
+  );
+  let vpX    = $state(initialVp.x);   // pan offset px
+  let vpY    = $state(initialVp.y);
+  let vpZoom = $state(initialVp.zoom); // 0.25 – 4.0
+
+  function applyDmViewport(x: number, y: number, zoom: number, broadcastProjector = true) {
+    const safe = sanitizeViewportTransform(
+      { x, y, zoom },
+      { x: vpX, y: vpY, zoom: vpZoom },
+      { minZoom: MIN_CANVAS_ZOOM, maxZoom: MAX_CANVAS_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
+    vpX = safe.x;
+    vpY = safe.y;
+    vpZoom = safe.zoom;
+    canvasStore.setDmViewport(safe);
+    if (broadcastProjector) {
+      projectorSyncService.broadcastViewport(
+        { x: safe.x, y: safe.y, scale: safe.zoom },
+        !canvasStore.lockProjectorPan
+      );
+    }
+  }
+
+  const traversalTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   // ── Interaction state ──────────────────────────────────────────────────────
   let isPanning     = $state(false);
@@ -274,6 +359,11 @@
     const renderCtx = ctx;
     const w = canvasEl.width;
     const h = canvasEl.height;
+    if (w <= 0 || h <= 0) {
+      rafId = requestAnimationFrame(render);
+      return;
+    }
+    vpZoom = clampFinite(vpZoom, MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM, 1);
 
     renderCtx.clearRect(0, 0, w, h);
     renderCtx.save();
@@ -717,10 +807,11 @@
   function screenToWorld(sx: number, sy: number): { wx: number; wy: number } {
     if (!canvasEl) return { wx: 0, wy: 0 };
     const rect = canvasEl.getBoundingClientRect();
-    return {
-      wx: (sx - rect.left - vpX) / vpZoom,
-      wy: (sy - rect.top  - vpY) / vpZoom,
-    };
+    return computeScreenToWorld(sx, sy, rect.left, rect.top, {
+      x: vpX,
+      y: vpY,
+      zoom: vpZoom,
+    });
   }
 
   function worldToGrid(wx: number, wy: number) {
@@ -739,8 +830,9 @@
   let resizeObserver: ResizeObserver | null = null;
 
   function syncCanvasSize() {
-    if (!canvasEl) return;
-    const { clientWidth: w, clientHeight: h } = canvasEl.parentElement!;
+    if (!canvasEl || !canvasEl.parentElement) return;
+    const w = Math.max(0, Math.floor(canvasEl.parentElement.clientWidth));
+    const h = Math.max(0, Math.floor(canvasEl.parentElement.clientHeight));
     if (canvasEl.width !== w || canvasEl.height !== h) {
       canvasEl.width  = w;
       canvasEl.height = h;
@@ -749,6 +841,8 @@
 
   // ── Event handlers ─────────────────────────────────────────────────────────
   function handleWheel(e: WheelEvent) {
+    if (!canvasEl || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+
     // 0. Alt + Scroll: Rapid Token Elevation Stepping (+/- 5ft)
     if (e.altKey) {
       const { wx, wy } = screenToWorld(e.clientX, e.clientY);
@@ -764,20 +858,18 @@
     }
 
     e.preventDefault();
-    const { wx, wy } = screenToWorld(e.clientX, e.clientY);
-    const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    const nextZoom = Math.max(0.25, Math.min(4, vpZoom * factor));
-    if (!Number.isFinite(nextZoom) || nextZoom <= 0) return;
-    vpZoom = nextZoom;
-    // Zoom toward cursor
-    vpX = e.clientX - canvasEl!.getBoundingClientRect().left - wx * vpZoom;
-    vpY = e.clientY - canvasEl!.getBoundingClientRect().top  - wy * vpZoom;
-    canvasStore.setDmViewport({ x: vpX, y: vpY, zoom: vpZoom });
-    // Throttled ({x, y, scale}) broadcast to /projector + player portal
-    projectorSyncService.broadcastViewport(
-      { x: vpX, y: vpY, scale: vpZoom },
-      !canvasStore.lockProjectorPan
+    if (!Number.isFinite(e.deltaY) || e.deltaY === 0) return;
+    const rect = canvasEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+
+    const next = computeWheelZoomViewport(
+      { x: vpX, y: vpY, zoom: vpZoom },
+      e.deltaY,
+      e.clientX - rect.left,
+      e.clientY - rect.top,
+      { minZoom: MIN_CANVAS_ZOOM, maxZoom: MAX_CANVAS_ZOOM, maxOffset: MAX_PAN_OFFSET }
     );
+    applyDmViewport(next.x, next.y, next.zoom, true);
   }
 
   function handleMouseDown(e: MouseEvent) {
@@ -935,9 +1027,13 @@
     hoveredCell = { gx, gy };
 
     if (isPanning) {
-      vpX = panStart.ox + (e.clientX - panStart.x);
-      vpY = panStart.oy + (e.clientY - panStart.y);
-      canvasStore.setDmViewport({ x: vpX, y: vpY, zoom: vpZoom });
+      if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+      applyDmViewport(
+        panStart.ox + (e.clientX - panStart.x),
+        panStart.oy + (e.clientY - panStart.y),
+        vpZoom,
+        true
+      );
       return;
     }
 
@@ -1010,14 +1106,12 @@
   }
 
   function handleWindowMouseMove(e: MouseEvent) {
-    if (!isPanning) return;
-    vpX = panStart.ox + (e.clientX - panStart.x);
-    vpY = panStart.oy + (e.clientY - panStart.y);
-    canvasStore.setDmViewport({ x: vpX, y: vpY, zoom: vpZoom });
-    // Throttled ({x, y, scale}) broadcast to /projector + player portal
-    projectorSyncService.broadcastViewport(
-      { x: vpX, y: vpY, scale: vpZoom },
-      !canvasStore.lockProjectorPan
+    if (!isPanning || !Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    applyDmViewport(
+      panStart.ox + (e.clientX - panStart.x),
+      panStart.oy + (e.clientY - panStart.y),
+      vpZoom,
+      true
     );
   }
 
@@ -1101,14 +1195,22 @@
 
       if (activeDragPath.length > 1) {
         // Sequential Waypoint Traversal: animate through waypoints and update fog iteratively
+        const existingTimer = traversalTimers.get(movedTokId);
+        if (existingTimer) {
+          clearTimeout(existingTimer);
+          traversalTimers.delete(movedTokId);
+        }
+
         const waypointsCopy = [...activeDragPath];
         let stepIdx = 0;
 
         const stepTraversal = () => {
+          traversalTimers.delete(movedTokId);
+          if (!canvasStore.tokens.some((t) => t.id === movedTokId)) {
+            return;
+          }
+
           if (stepIdx >= waypointsCopy.length) {
-            tokens = tokens.map(t =>
-              t.id === movedTokId ? { ...t, x: targetGx, y: targetGy } : t
-            );
             canvasStore.moveToken(movedTokId, targetGx, targetGy);
             broadcastBattlematUpdate({
               type: 'TOKEN_MOVE',
@@ -1121,25 +1223,26 @@
           }
 
           const wp = waypointsCopy[stepIdx];
-          tokens = tokens.map(t =>
-            t.id === movedTokId ? { ...t, x: wp.gx, y: wp.gy } : t
-          );
           canvasStore.moveToken(movedTokId, wp.gx, wp.gy);
           canvasStore.revealFogAt(wp.gx, wp.gy);
 
           stepIdx++;
           if (stepIdx < waypointsCopy.length) {
-            setTimeout(stepTraversal, 50);
+            const timer = setTimeout(stepTraversal, 50);
+            traversalTimers.set(movedTokId, timer);
           } else {
+            broadcastBattlematUpdate({
+              type: 'TOKEN_MOVE',
+              tokenId: movedTokId,
+              x: wp.gx,
+              y: wp.gy,
+            });
             onTokenMove?.(movedTokId, targetGx, targetGy);
           }
         };
 
         stepTraversal();
       } else {
-        tokens = tokens.map(t =>
-          t.id === movedTokId ? { ...t, x: targetGx, y: targetGy } : t
-        );
         canvasStore.moveToken(movedTokId, targetGx, targetGy);
         broadcastBattlematUpdate({
           type: 'TOKEN_MOVE',
@@ -1188,16 +1291,7 @@
       const tokIdToDelete = canvasStore.activeTokenId || (hoveredCell ? tokenAt(hoveredCell.gx, hoveredCell.gy)?.id : null);
       if (tokIdToDelete) {
         e.preventDefault();
-        tokens = tokens.filter(t => t.id !== tokIdToDelete);
-        canvasStore.tokens = canvasStore.tokens.filter(t => t.id !== tokIdToDelete);
-        globalSpatialIndex.remove(tokIdToDelete);
-        if (canvasStore.activeTokenId === tokIdToDelete) {
-          canvasStore.setActiveToken(null);
-        }
-        broadcastBattlematUpdate({
-          type: 'SYNC_FULL_STATE',
-          payload: canvasStore.getSnapshot(),
-        });
+        removeToken(tokIdToDelete);
       }
     }
   }
@@ -1263,33 +1357,22 @@
   // ── Spawn token ────────────────────────────────────────────────────────────
   function spawnToken() {
     if (!spawnName.trim()) return;
-    const id = `tok-${Date.now()}`;
+    const id = createTokenId();
     const newTok: MapToken = {
       id, name: spawnName.trim(), x: spawnGx, y: spawnGy,
       color: spawnColor, isPlayer: spawnIsPlayer, hp: spawnHp, maxHp: spawnHp,
     };
-    tokens = [...tokens, newTok];
-    canvasStore.addToken({
-      id,
-      name: newTok.name,
-      x: newTok.x,
-      y: newTok.y,
-      color: newTok.color,
-      isPlayer: newTok.isPlayer,
-      hp: newTok.hp,
-      maxHp: newTok.maxHp,
-      isVisible: true,
-      conditions: [],
-      isOrbSealed: false,
-      sizeInCells: 1,
-      sightRadiusFeet: 30,
-    });
+    canvasStore.addToken(toCanvasToken(newTok));
     showSpawnPanel = false;
     spawnName = '';
   }
 
   function removeToken(id: string) {
-    tokens = tokens.filter(t => t.id !== id);
+    const timer = traversalTimers.get(id);
+    if (timer) {
+      clearTimeout(timer);
+      traversalTimers.delete(id);
+    }
     canvasStore.removeToken(id);
     globalSpatialIndex.remove(id);
   }
@@ -1354,9 +1437,7 @@
           isOpen: w.isOpen || false
         }));
       }
-      vpX = 0;
-      vpY = 0;
-      vpZoom = 1.0;
+      applyDmViewport(0, 0, 1.0, false);
     }
   }
 
@@ -1383,7 +1464,7 @@
           const { wx, wy } = screenToWorld(e.clientX, e.clientY);
           const { gx, gy } = worldToGrid(wx, wy);
           const newTok: MapToken = {
-            id: `tok-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            id: createTokenId(),
             name: payload.name || 'Token',
             x: gx,
             y: gy,
@@ -1394,7 +1475,7 @@
             size: 1,
             ac: 10,
           };
-          tokens = [...tokens, newTok];
+          canvasStore.addToken(toCanvasToken(newTok));
           return;
         }
 
@@ -1409,7 +1490,7 @@
           else if (s.includes('gargantuan')) tokenSize = 4;
 
           const newTok: MapToken = {
-            id: `tok-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+            id: createTokenId(),
             name: payload.name || 'Monster',
             x: gx,
             y: gy,
@@ -1420,11 +1501,11 @@
             size: tokenSize,
             ac: payload.ac || 10
           };
-          tokens = [...tokens, newTok];
+          canvasStore.addToken(toCanvasToken(newTok));
 
           // Persist token if active battlemap in mapsDb
           try {
-            const activeId = localStorage.getItem('vtt_active_battlemap_id');
+            const activeId = safeStorageGetItem('vtt_active_battlemap_id');
             if (activeId) {
               mapsDb.tacticalMaps.get(activeId).then((map) => {
                 if (map) {
@@ -1483,9 +1564,7 @@
       loadMapFromUrl(url);
       mapImageUrl = file.name;
       mapImageInput = file.name;
-      vpX = 0;
-      vpY = 0;
-      vpZoom = 1.0;
+      applyDmViewport(0, 0, 1.0, false);
     }
   }
 
@@ -1540,8 +1619,8 @@
   function handleSpawnTokenEvent(e: Event) {
     const detail = (e as CustomEvent<{ name: string; hp?: number; maxHp?: number; isPlayer?: boolean; color?: string; gx?: number; gy?: number }>).detail;
     if (!detail || !detail.name) return;
-    const id = `tok-${Date.now()}`;
-    tokens = [...tokens, {
+    const id = createTokenId();
+    canvasStore.addToken(toCanvasToken({
       id,
       name: detail.name,
       x: detail.gx ?? Math.floor(Math.random() * 6) + 1,
@@ -1550,7 +1629,7 @@
       isPlayer: detail.isPlayer ?? false,
       hp: detail.hp || 20,
       maxHp: detail.maxHp || detail.hp || 20,
-    }];
+    }));
   }
 
   // ── Lifecycle ──────────────────────────────────────────────────────────────
@@ -1577,6 +1656,11 @@
 
   onDestroy(() => {
     cancelAnimationFrame(rafId);
+    for (const timer of traversalTimers.values()) {
+      clearTimeout(timer);
+    }
+    traversalTimers.clear();
+    projectorSyncService.disposeViewportThrottle();
     resizeObserver?.disconnect();
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('keyup', handleKeyUp);
@@ -1643,7 +1727,7 @@
       <span class="text-[10px] text-slate-600">Zoom</span>
       <span class="text-[11px] font-mono font-bold text-slate-300">{Math.round(vpZoom*100)}%</span>
     </div>
-    <button onclick={() => { vpX = 0; vpY = 0; vpZoom = 1; }} class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded transition-colors">Reset View</button>
+    <button onclick={() => applyDmViewport(0, 0, 1, true)} class="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs rounded transition-colors">Reset View</button>
     <button onclick={() => showSpawnPanel = !showSpawnPanel} class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded transition-colors">+ Token</button>
     <button onclick={() => showSettings = !showSettings} class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded transition-colors">⚙ Map Settings</button>
 

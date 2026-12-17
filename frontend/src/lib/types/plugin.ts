@@ -77,6 +77,7 @@ export interface AddonSummary {
   loaded: boolean;
   defaultEnabled: boolean;
   slotCount: number;
+  error?: string;
 }
 
 export interface PluginInstance {

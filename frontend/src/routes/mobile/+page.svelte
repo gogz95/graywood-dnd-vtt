@@ -17,6 +17,7 @@
   import { compendiumDb } from '$lib/db/compendiumDb';
   import Dice3DOverlay from '$lib/components/dice/Dice3DOverlay.svelte';
   import ConditionBadgeTooltip from '$lib/components/combat/ConditionBadgeTooltip.svelte';
+  import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
 
   // ── Svelte 5 Rune State ───────────────────────────────────────────────────
   type MobileTab = 'core' | 'spells' | 'inventory' | 'dice' | 'chat';
@@ -35,8 +36,7 @@
   let mobileChatInput = $state('');
 
   function loadMobile3dSetting(): boolean {
-    if (typeof localStorage === 'undefined') return false;
-    return localStorage.getItem('vtt_mobile_3d_dice') === 'true';
+    return safeStorageGetItem('vtt_mobile_3d_dice') === 'true';
   }
   let enable3dDice = $state(loadMobile3dSetting());
 
@@ -63,11 +63,7 @@
   // Authentication & Form
   let pin = $state('');
   let activePin = $state('');
-  let characterName = $state(
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('vtt_companion_char_name') || ''
-      : ''
-  );
+  let characterName = $state(safeStorageGetItem('vtt_companion_char_name') || '');
   let errorMessage = $state<string | null>(null);
   let userDisconnected = $state(false);
 
@@ -488,9 +484,7 @@
     }
 
     const cleanCharName = characterName.trim() || 'Player Companion';
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('vtt_companion_char_name', cleanCharName);
-    }
+    safeStorageSetItem('vtt_companion_char_name', cleanCharName);
 
     activePin = pin;
     userDisconnected = false;
@@ -739,7 +733,7 @@
           class="px-2 py-1 rounded-lg border text-[10px] font-mono flex items-center gap-1 transition-all {enable3dDice ? 'bg-amber-950/80 border-amber-600 text-amber-300' : 'bg-slate-900 border-slate-700 text-slate-400'}"
           onclick={() => {
             enable3dDice = !enable3dDice;
-            try { localStorage.setItem('vtt_mobile_3d_dice', String(enable3dDice)); } catch {}
+            safeStorageSetItem('vtt_mobile_3d_dice', String(enable3dDice));
           }}
           title="Toggle 3D WebGL physics dice rendering on mobile"
         >

@@ -6,6 +6,14 @@ import type { WatabouCityMap } from '../lib/canvas/parsers/watabouParser';
 import type { OverheadTile } from '../lib/types/map';
 import type { TriggerZone } from '../lib/types/trigger';
 import type { VisionSource } from '../lib/canvas/LightShadowRenderer';
+import { readVersionedStorage, writeVersionedStorage } from '../lib/utils/safeStorage';
+import {
+  clampFinite,
+  sanitizeViewportTransform,
+  MIN_STORE_ZOOM,
+  MAX_STORE_ZOOM,
+  MAX_PAN_OFFSET,
+} from '../lib/canvas/viewportMath';
 
 
 export interface CanvasToken {
@@ -137,21 +145,108 @@ export interface BattleMatState {
 
 const STORAGE_KEY = 'vtt_battlemat_state';
 const BROADCAST_CHANNEL_NAME = 'dnd_battlemat_sync';
+export const CANVAS_STATE_SCHEMA_VERSION = 1;
+const MAX_SEEN_BROADCAST_IDS = 256;
+const REPLACE_ORDERED_TOPICS = new Set([
+  'TOKENS_SYNC',
+  'VIEWPORT_DM',
+  'VIEWPORT_PROJECTOR',
+  'FULL_STATE_SYNC',
+  'FOG_EXPLORED_SYNC',
+  'WALLS_DOORS_SYNC',
+]);
 
-function sanitizeViewport(
+export function sanitizeViewport(
   vp: Partial<ViewportTransform> | null | undefined,
   fallback: ViewportTransform
 ): ViewportTransform {
-  if (!vp || typeof vp !== 'object') return { ...fallback };
-  const x = typeof vp.x === 'number' && Number.isFinite(vp.x) ? vp.x : fallback.x;
-  const y = typeof vp.y === 'number' && Number.isFinite(vp.y) ? vp.y : fallback.y;
-  const rawZoom = typeof vp.zoom === 'number' && Number.isFinite(vp.zoom) ? vp.zoom : fallback.zoom;
-  const zoom = Math.max(0.05, Math.min(20, rawZoom));
-  return { x, y, zoom };
+  return sanitizeViewportTransform(vp, fallback, {
+    minZoom: MIN_STORE_ZOOM,
+    maxZoom: MAX_STORE_ZOOM,
+    maxOffset: MAX_PAN_OFFSET,
+  });
 }
 
-function loadInitialState(): BattleMatState {
-  const fallback: BattleMatState = {
+export function sanitizeCanvasToken(raw: unknown): CanvasToken | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== 'string' || r.id.trim() === '') return null;
+
+  const maxHp = clampFinite(r.maxHp, 1, 100_000, 10);
+  const hp = clampFinite(r.hp, 0, maxHp, maxHp);
+  const conditions = Array.isArray(r.conditions)
+    ? r.conditions.filter((c): c is string => typeof c === 'string')
+    : [];
+
+  const token: CanvasToken = {
+    id: r.id,
+    name: typeof r.name === 'string' && r.name.trim() !== '' ? r.name : 'Token',
+    x: clampFinite(r.x, -10_000, 10_000, 0),
+    y: clampFinite(r.y, -10_000, 10_000, 0),
+    color: typeof r.color === 'string' && r.color.trim() !== '' ? r.color : '#6366f1',
+    isPlayer: Boolean(r.isPlayer),
+    hp,
+    maxHp,
+    isVisible: typeof r.isVisible === 'boolean' ? r.isVisible : true,
+    conditions,
+    isOrbSealed: Boolean(r.isOrbSealed),
+    sizeInCells: clampFinite(r.sizeInCells, 1, 6, 1),
+    sightRadiusFeet: clampFinite(r.sightRadiusFeet, 0, 1000, 30),
+    elevation: clampFinite(r.elevation, -10_000, 10_000, 0),
+  };
+
+  if (typeof r.tempHp === 'number' && Number.isFinite(r.tempHp)) {
+    token.tempHp = Math.max(0, r.tempHp);
+  }
+  if (typeof r.ac === 'number' && Number.isFinite(r.ac)) {
+    token.ac = r.ac;
+  }
+  if (r.meta && typeof r.meta === 'object' && !Array.isArray(r.meta)) {
+    token.meta = r.meta as Record<string, unknown>;
+  }
+
+  return token;
+}
+
+function sanitizeTokenList(raw: unknown): CanvasToken[] {
+  if (!Array.isArray(raw)) return [];
+  const byId = new Map<string, CanvasToken>();
+  for (const item of raw) {
+    const clean = sanitizeCanvasToken(item);
+    if (clean) {
+      byId.set(clean.id, clean);
+    }
+  }
+  return Array.from(byId.values());
+}
+
+function sanitizeObjectArray<T extends object>(raw: unknown): T[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is T => Boolean(item) && typeof item === 'object' && !Array.isArray(item));
+}
+
+function sanitizeRuler(raw: unknown): RulerMeasurement | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  if (
+    typeof r.id !== 'string' ||
+    typeof r.startX !== 'number' || !Number.isFinite(r.startX) ||
+    typeof r.startY !== 'number' || !Number.isFinite(r.startY) ||
+    typeof r.endX !== 'number' || !Number.isFinite(r.endX) ||
+    typeof r.endY !== 'number' || !Number.isFinite(r.endY)
+  ) {
+    return null;
+  }
+  return {
+    ...(r as unknown as RulerMeasurement),
+    distanceFeet: clampFinite(r.distanceFeet, 0, 100_000, 0),
+    isPublic: Boolean(r.isPublic),
+    color: typeof r.color === 'string' && r.color ? r.color : '#38bdf8',
+  };
+}
+
+export function createDefaultBattleMatState(): BattleMatState {
+  return {
     tokens: [],
     walls: [],
     doors: [],
@@ -176,17 +271,81 @@ function loadInitialState(): BattleMatState {
     triggerZones: [],
     addonState: {},
   };
+}
 
-  if (typeof localStorage === 'undefined') return fallback;
-
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw);
-    return { ...fallback, ...parsed };
-  } catch {
+export function sanitizeCanvasState(
+  raw: unknown,
+  fallback: BattleMatState = createDefaultBattleMatState()
+): BattleMatState {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return fallback;
   }
+  const r = raw as Record<string, unknown>;
+  const tokens = Array.isArray(r.tokens) ? sanitizeTokenList(r.tokens) : fallback.tokens;
+  const activeTokenId =
+    typeof r.activeTokenId === 'string' && tokens.some((t) => t.id === r.activeTokenId)
+      ? r.activeTokenId
+      : null;
+
+  return {
+    tokens,
+    walls: Array.isArray(r.walls) ? sanitizeObjectArray<WallSegment>(r.walls) : fallback.walls,
+    doors: Array.isArray(r.doors) ? sanitizeObjectArray<DoorPrimitive>(r.doors) : fallback.doors,
+    cityMap:
+      r.cityMap && typeof r.cityMap === 'object' && !Array.isArray(r.cityMap)
+        ? (r.cityMap as WatabouCityMap)
+        : null,
+    mapImageUrl: typeof r.mapImageUrl === 'string' ? r.mapImageUrl : fallback.mapImageUrl,
+    mapWidth: clampFinite(r.mapWidth, 0, 100_000, fallback.mapWidth ?? 0),
+    mapHeight: clampFinite(r.mapHeight, 0, 100_000, fallback.mapHeight ?? 0),
+    gridSize: clampFinite(r.gridSize, 10, 400, fallback.gridSize),
+    gridOpacity: clampFinite(r.gridOpacity, 0, 1, fallback.gridOpacity),
+    gridColor: typeof r.gridColor === 'string' && r.gridColor ? r.gridColor : fallback.gridColor,
+    activeTokenId,
+    lockProjectorPan:
+      typeof r.lockProjectorPan === 'boolean' ? r.lockProjectorPan : fallback.lockProjectorPan,
+    dmViewport: sanitizeViewport(r.dmViewport as Partial<ViewportTransform>, fallback.dmViewport),
+    projectorViewport: sanitizeViewport(
+      r.projectorViewport as Partial<ViewportTransform>,
+      fallback.projectorViewport
+    ),
+    aoeTemplates: Array.isArray(r.aoeTemplates)
+      ? sanitizeObjectArray<SpellAoeTemplate>(r.aoeTemplates)
+      : fallback.aoeTemplates,
+    ruler: r.ruler !== undefined ? sanitizeRuler(r.ruler) : fallback.ruler,
+    fogExplored: Array.isArray(r.fogExplored)
+      ? r.fogExplored.filter((c): c is string => typeof c === 'string')
+      : fallback.fogExplored,
+    dynamicLightingEnabled:
+      typeof r.dynamicLightingEnabled === 'boolean'
+        ? r.dynamicLightingEnabled
+        : fallback.dynamicLightingEnabled,
+    wallVisibilityEnabled:
+      typeof r.wallVisibilityEnabled === 'boolean'
+        ? r.wallVisibilityEnabled
+        : fallback.wallVisibilityEnabled,
+    effects: Array.isArray(r.effects)
+      ? sanitizeObjectArray<VisualEffectOverlay>(r.effects)
+      : fallback.effects,
+    overheadTiles: Array.isArray(r.overheadTiles)
+      ? sanitizeObjectArray<OverheadTile>(r.overheadTiles)
+      : fallback.overheadTiles,
+    triggerZones: Array.isArray(r.triggerZones)
+      ? sanitizeObjectArray<TriggerZone>(r.triggerZones)
+      : fallback.triggerZones,
+    addonState:
+      r.addonState && typeof r.addonState === 'object' && !Array.isArray(r.addonState)
+        ? (r.addonState as Record<string, unknown>)
+        : fallback.addonState,
+  };
+}
+
+function loadInitialState(): BattleMatState {
+  return readVersionedStorage<BattleMatState>(STORAGE_KEY, {
+    schemaVersion: CANVAS_STATE_SCHEMA_VERSION,
+    fallback: createDefaultBattleMatState,
+    parse: (raw) => sanitizeCanvasState(raw),
+  }).value;
 }
 
 class CanvasStoreClass {
@@ -215,11 +374,19 @@ class CanvasStoreClass {
   /** Imported point-light emitters from UVTT/map files. Fed directly into renderDynamicLighting. */
   sceneLights = $state<VisionSource[]>([]);
   addonState = $state<Record<string, unknown>>({});
+  lastPersistQuotaExceeded = $state<boolean>(false);
 
   private channel: BroadcastChannel | null = null;
   private isBroadcasting = false;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private lastViewportPersistAt = 0;
+  private readonly senderId = `canvas-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+  private outboundSeq = 0;
+  private seenMsgIds = new Set<string>();
+  private lastSeqBySenderTopic = new Map<string, number>();
+  private lastTimestampByTopic = new Map<string, number>();
+  private lastSyncReplyAt = 0;
+  private tokenListeners = new Set<(tokens: CanvasToken[]) => void>();
 
   /**
    * Optional interceptor installed by /projector: when set, remote VIEWPORT_DM
@@ -230,13 +397,54 @@ class CanvasStoreClass {
 
   constructor() {
     const initial = loadInitialState();
+    this.applyStateObject(initial);
+
+    if (typeof window !== 'undefined') {
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          this.channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+          this.channel.onmessage = (event) => {
+            if (!event.data) return;
+            this.handleRemoteMessage(event.data);
+          };
+        } catch {
+          this.channel = null;
+        }
+      }
+
+      if (typeof window.addEventListener === 'function') {
+        const flushPendingPersist = () => {
+          if (this.persistTimer) {
+            clearTimeout(this.persistTimer);
+            this.persistTimer = null;
+            this.persist();
+          }
+        };
+        window.addEventListener('pagehide', flushPendingPersist);
+        window.addEventListener('beforeunload', flushPendingPersist);
+
+        window.addEventListener('vtt:black-orb-toggle', ((event: CustomEvent) => {
+          if (event.detail?.character_id) {
+            this.updateToken(event.detail.character_id, {
+              isOrbSealed: Boolean(event.detail.is_orb_sealed),
+            });
+          }
+        }) as EventListener);
+      }
+    }
+  }
+
+  private applyStateObject(initial: BattleMatState) {
     this.tokens = initial.tokens;
     this.walls = initial.walls;
     this.doors = initial.doors;
     this.cityMap = initial.cityMap;
     this.mapImageUrl = initial.mapImageUrl;
+    this.mapWidth = initial.mapWidth ?? 0;
+    this.mapHeight = initial.mapHeight ?? 0;
     this.gridSize = initial.gridSize;
     this.gridOpacity = initial.gridOpacity;
+    this.gridColor = initial.gridColor || '#6366f1';
     this.activeTokenId = initial.activeTokenId;
     this.lockProjectorPan = initial.lockProjectorPan;
     this.dmViewport = initial.dmViewport;
@@ -250,52 +458,58 @@ class CanvasStoreClass {
     this.overheadTiles = initial.overheadTiles || [];
     this.triggerZones = initial.triggerZones || [];
     this.addonState = initial.addonState || {};
+  }
 
-    if (typeof window !== 'undefined') {
-      if ('BroadcastChannel' in window) {
-        this.channel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
-        this.channel.onmessage = (event) => {
-          if (!event.data) return;
-          this.handleRemoteMessage(event.data);
-        };
+  onTokensChanged(listener: (tokens: CanvasToken[]) => void): () => void {
+    this.tokenListeners.add(listener);
+    return () => {
+      this.tokenListeners.delete(listener);
+    };
+  }
+
+  private notifyTokensChanged() {
+    const snapshot = $state.snapshot(this.tokens);
+    for (const listener of Array.from(this.tokenListeners)) {
+      try {
+        listener(snapshot);
+      } catch {
+        // isolate subscriber errors
       }
-
-      const flushPendingPersist = () => {
-        if (this.persistTimer) {
-          clearTimeout(this.persistTimer);
-          this.persistTimer = null;
-          this.persist();
-        }
-      };
-      window.addEventListener('pagehide', flushPendingPersist);
-      window.addEventListener('beforeunload', flushPendingPersist);
-
-      window.addEventListener('vtt:black-orb-toggle', ((event: CustomEvent) => {
-        if (event.detail?.character_id) {
-          this.updateToken(event.detail.character_id, {
-            isOrbSealed: Boolean(event.detail.is_orb_sealed),
-          });
-        }
-      }) as EventListener);
     }
   }
 
+  reloadFromStorage(): void {
+    const initial = loadInitialState();
+    this.applyStateObject(initial);
+    this.notifyTokensChanged();
+  }
+
   private broadcast(type: string, payload: unknown) {
-    if (!this.channel || this.isBroadcasting) return;
+    if (this.isBroadcasting) return;
     this.isBroadcasting = true;
     try {
+      if (type === 'VIEWPORT_DM' || type === 'VIEWPORT_PROJECTOR') {
+        this.scheduleViewportPersist();
+      } else if (type !== 'REQUEST_SYNC') {
+        this.persist();
+      }
+
+      if (!this.channel) return;
       let cleanPayload: any;
       try {
         cleanPayload = $state.snapshot(payload);
       } catch {
         cleanPayload = JSON.parse(JSON.stringify(payload));
       }
-      this.channel.postMessage({ type, payload: cleanPayload, timestamp: Date.now() });
-      if (type === 'VIEWPORT_DM' || type === 'VIEWPORT_PROJECTOR') {
-        this.scheduleViewportPersist();
-      } else {
-        this.persist();
-      }
+      const seq = ++this.outboundSeq;
+      this.channel.postMessage({
+        type,
+        payload: cleanPayload,
+        timestamp: Date.now(),
+        senderId: this.senderId,
+        seq,
+        msgId: `${this.senderId}:${seq}`,
+      });
     } catch (err) {
       console.warn('Failed to broadcast battlemat message:', err);
     } finally {
@@ -318,46 +532,110 @@ class CanvasStoreClass {
     }, 200);
   }
 
-  private persist() {
-    if (typeof localStorage === 'undefined') return;
+  persist(): boolean {
+    if (typeof localStorage === 'undefined') return false;
     try {
       const snapshot: BattleMatState = {
-        tokens: this.tokens,
-        walls: this.walls,
-        doors: this.doors,
-        cityMap: this.cityMap,
+        tokens: $state.snapshot(this.tokens),
+        walls: $state.snapshot(this.walls),
+        doors: $state.snapshot(this.doors),
+        cityMap: $state.snapshot(this.cityMap),
         mapImageUrl: this.mapImageUrl,
+        mapWidth: this.mapWidth,
+        mapHeight: this.mapHeight,
         gridSize: this.gridSize,
         gridOpacity: this.gridOpacity,
+        gridColor: this.gridColor,
         activeTokenId: this.activeTokenId,
         lockProjectorPan: this.lockProjectorPan,
-        dmViewport: this.dmViewport,
-        projectorViewport: this.projectorViewport,
-        aoeTemplates: this.aoeTemplates,
-        ruler: this.ruler,
-        fogExplored: this.fogExplored,
+        dmViewport: { ...this.dmViewport },
+        projectorViewport: { ...this.projectorViewport },
+        aoeTemplates: $state.snapshot(this.aoeTemplates),
+        ruler: this.ruler ? { ...this.ruler } : null,
+        fogExplored: [...this.fogExplored],
         dynamicLightingEnabled: this.dynamicLightingEnabled,
         wallVisibilityEnabled: this.wallVisibilityEnabled,
-        effects: this.effects,
-        overheadTiles: this.overheadTiles,
-        triggerZones: this.triggerZones,
-        addonState: this.addonState,
+        effects: $state.snapshot(this.effects),
+        overheadTiles: $state.snapshot(this.overheadTiles),
+        triggerZones: $state.snapshot(this.triggerZones),
+        addonState: $state.snapshot(this.addonState),
       };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      const res = writeVersionedStorage(STORAGE_KEY, CANVAS_STATE_SCHEMA_VERSION, snapshot as unknown as Record<string, unknown>);
+      this.lastPersistQuotaExceeded = res.quotaExceeded;
+      return res.ok;
     } catch {
-      // Storage quota or error fallback
+      return false;
     }
   }
 
-  private handleRemoteMessage(msg: { type: string; payload: any }) {
-    const { type, payload } = msg;
+  applyRemoteBroadcastMessage(msg: unknown): boolean {
+    return this.handleRemoteMessage(msg);
+  }
+
+  private handleRemoteMessage(msg: unknown): boolean {
+    if (!msg || typeof msg !== 'object' || Array.isArray(msg)) return false;
+    const envelope = msg as {
+      type?: unknown;
+      payload?: any;
+      senderId?: unknown;
+      seq?: unknown;
+      msgId?: unknown;
+      timestamp?: unknown;
+    };
+    if (typeof envelope.type !== 'string') return false;
+    if (typeof envelope.senderId === 'string' && envelope.senderId === this.senderId) return false;
+
+    if (typeof envelope.msgId === 'string') {
+      if (this.seenMsgIds.has(envelope.msgId)) return false;
+      this.seenMsgIds.add(envelope.msgId);
+      if (this.seenMsgIds.size > MAX_SEEN_BROADCAST_IDS) {
+        const oldest = this.seenMsgIds.values().next().value;
+        if (oldest !== undefined) this.seenMsgIds.delete(oldest);
+      }
+    }
+
+    const { type, payload } = envelope;
+    const topic =
+      type === 'TOKEN_UPDATE' && payload && typeof payload.id === 'string'
+        ? `TOKEN_UPDATE:${payload.id}`
+        : type;
+
+    if (
+      type !== 'REQUEST_SYNC' &&
+      typeof envelope.senderId === 'string' &&
+      typeof envelope.seq === 'number' &&
+      Number.isFinite(envelope.seq)
+    ) {
+      const seqKey = `${envelope.senderId}:${topic}`;
+      const prevSeq = this.lastSeqBySenderTopic.get(seqKey);
+      if (prevSeq !== undefined && envelope.seq <= prevSeq) return false;
+      this.lastSeqBySenderTopic.set(seqKey, envelope.seq);
+    } else if (
+      REPLACE_ORDERED_TOPICS.has(type) &&
+      typeof envelope.timestamp === 'number' &&
+      Number.isFinite(envelope.timestamp)
+    ) {
+      const prevTs = this.lastTimestampByTopic.get(topic);
+      if (prevTs !== undefined && envelope.timestamp < prevTs) return false;
+      this.lastTimestampByTopic.set(topic, envelope.timestamp);
+    }
 
     switch (type) {
       case 'TOKENS_SYNC':
-        this.tokens = payload;
+        if (!Array.isArray(payload)) return false;
+        this.tokens = sanitizeTokenList(payload);
+        if (this.activeTokenId && !this.tokens.some((t) => t.id === this.activeTokenId)) {
+          this.activeTokenId = null;
+        }
+        this.notifyTokensChanged();
         break;
       case 'TOKEN_UPDATE':
-        this.tokens = this.tokens.map(t => t.id === payload.id ? { ...t, ...payload } : t);
+        if (!payload || typeof payload !== 'object' || typeof payload.id !== 'string') return false;
+        this.tokens = this.tokens.map((t) => {
+          if (t.id !== payload.id) return t;
+          return sanitizeCanvasToken({ ...t, ...payload, id: t.id }) ?? t;
+        });
+        this.notifyTokensChanged();
         break;
       case 'VIEWPORT_DM': {
         const safe = sanitizeViewport(payload, this.dmViewport);
@@ -375,66 +653,68 @@ class CanvasStoreClass {
         this.projectorViewport = sanitizeViewport(payload, this.projectorViewport);
         break;
       case 'LOCK_PROJECTOR_PAN':
+        if (typeof payload !== 'boolean') return false;
         this.lockProjectorPan = payload;
         break;
       case 'ACTIVE_TOKEN':
-        this.activeTokenId = payload;
+        this.activeTokenId = typeof payload === 'string' ? payload : null;
         break;
       case 'AOE_TEMPLATES_SYNC':
-        this.aoeTemplates = payload;
+        if (!Array.isArray(payload)) return false;
+        this.aoeTemplates = sanitizeObjectArray<SpellAoeTemplate>(payload);
         break;
       case 'RULER_SYNC':
-        this.ruler = payload;
+        this.ruler = payload === null ? null : sanitizeRuler(payload);
         break;
       case 'WALLS_DOORS_SYNC':
-        this.walls = payload.walls;
-        this.doors = payload.doors;
+        if (!payload || typeof payload !== 'object') return false;
+        if (Array.isArray(payload.walls)) this.walls = sanitizeObjectArray<WallSegment>(payload.walls);
+        if (Array.isArray(payload.doors)) this.doors = sanitizeObjectArray<DoorPrimitive>(payload.doors);
         break;
       case 'DOOR_TOGGLE':
-        this.doors = this.doors.map(d => d.id === payload.id ? { ...d, state: payload.state } : d);
+        if (!payload || typeof payload.id !== 'string') return false;
+        this.doors = this.doors.map((d) =>
+          d.id === payload.id
+            ? {
+                ...d,
+                state: payload.state ?? d.state,
+                portalState: payload.portalState ?? d.portalState,
+              }
+            : d
+        );
         break;
       case 'FOG_EXPLORED_SYNC':
-        this.fogExplored = payload;
+        if (!Array.isArray(payload)) return false;
+        this.fogExplored = payload.filter((c): c is string => typeof c === 'string');
         break;
       case 'EFFECTS_SYNC':
-        this.effects = payload || [];
+        this.effects = Array.isArray(payload) ? sanitizeObjectArray<VisualEffectOverlay>(payload) : [];
         break;
       case 'EFFECT_UPDATE':
-        this.effects = this.effects.map(e => e.id === payload.id ? { ...e, ...payload } : e);
+        if (!payload || typeof payload.id !== 'string') return false;
+        this.effects = this.effects.map((e) => (e.id === payload.id ? { ...e, ...payload } : e));
         break;
       case 'OVERHEAD_TILES_SYNC':
-        this.overheadTiles = payload || [];
+        this.overheadTiles = Array.isArray(payload) ? sanitizeObjectArray<OverheadTile>(payload) : [];
         break;
       case 'OVERHEAD_TILE_UPDATE':
-        this.overheadTiles = this.overheadTiles.map(t => t.id === payload.id ? { ...t, ...payload } : t);
+        if (!payload || typeof payload.id !== 'string') return false;
+        this.overheadTiles = this.overheadTiles.map((t) =>
+          t.id === payload.id ? { ...t, ...payload } : t
+        );
         break;
       case 'TRIGGER_ZONES_SYNC':
-        this.triggerZones = payload || [];
+        this.triggerZones = Array.isArray(payload) ? sanitizeObjectArray<TriggerZone>(payload) : [];
         break;
       case 'TRIGGER_ZONE_UPDATE':
-        this.triggerZones = this.triggerZones.map(z => z.id === payload.id ? { ...z, ...payload } : z);
+        if (!payload || typeof payload.id !== 'string') return false;
+        this.triggerZones = this.triggerZones.map((z) =>
+          z.id === payload.id ? { ...z, ...payload } : z
+        );
         break;
       case 'FULL_STATE_SYNC':
         if (payload && typeof payload === 'object') {
-          if (typeof payload.mapImageUrl === 'string') this.mapImageUrl = payload.mapImageUrl;
-          if (typeof payload.mapWidth === 'number' && Number.isFinite(payload.mapWidth)) this.mapWidth = payload.mapWidth;
-          if (typeof payload.mapHeight === 'number' && Number.isFinite(payload.mapHeight)) this.mapHeight = payload.mapHeight;
-          if (typeof payload.gridSize === 'number' && Number.isFinite(payload.gridSize)) {
-            this.gridSize = Math.max(10, Math.min(400, payload.gridSize));
-          }
-          if (typeof payload.gridOpacity === 'number' && Number.isFinite(payload.gridOpacity)) {
-            this.gridOpacity = Math.max(0, Math.min(1, payload.gridOpacity));
-          }
-          if (typeof payload.gridColor === 'string') this.gridColor = payload.gridColor;
-          if (Array.isArray(payload.tokens)) this.tokens = payload.tokens;
-          if (Array.isArray(payload.walls)) this.walls = payload.walls;
-          if (Array.isArray(payload.doors)) this.doors = payload.doors;
-          if (Array.isArray(payload.fogExplored)) this.fogExplored = payload.fogExplored;
-          if (typeof payload.dynamicLightingEnabled === 'boolean') this.dynamicLightingEnabled = payload.dynamicLightingEnabled;
-          if (typeof payload.wallVisibilityEnabled === 'boolean') this.wallVisibilityEnabled = payload.wallVisibilityEnabled;
-          if (payload.dmViewport) this.dmViewport = sanitizeViewport(payload.dmViewport, this.dmViewport);
-          if (payload.projectorViewport) this.projectorViewport = sanitizeViewport(payload.projectorViewport, this.projectorViewport);
-          if (payload.addonState && typeof payload.addonState === 'object') this.addonState = payload.addonState;
+          this.hydrateFromRemoteSnapshot(payload);
         }
         break;
       case 'ADDON_STATE_PATCH':
@@ -442,32 +722,166 @@ class CanvasStoreClass {
           this.addonState = { ...this.addonState, [payload.addonId]: payload.state };
         }
         break;
+      case 'REQUEST_SYNC':
+        if (!this.remoteViewportHandler && Date.now() - this.lastSyncReplyAt > 100) {
+          this.lastSyncReplyAt = Date.now();
+          this.broadcast('FULL_STATE_SYNC', this.getSnapshot());
+        }
+        break;
+      default:
+        return false;
+    }
+    return true;
+  }
+
+  // ── Non-echoing Remote/Projector Hydration & TokenStore Sync ───────────────
+
+  hydrateFromRemoteSnapshot(
+    snapshot: Partial<CanvasStateSnapshot> & { addonState?: Record<string, unknown> },
+    options?: { filterToken?: (t: CanvasToken) => boolean }
+  ): void {
+    if (!snapshot || typeof snapshot !== 'object') return;
+    if (typeof snapshot.mapImageUrl === 'string') this.mapImageUrl = snapshot.mapImageUrl;
+    if (typeof snapshot.mapWidth === 'number' && Number.isFinite(snapshot.mapWidth)) {
+      this.mapWidth = Math.max(0, snapshot.mapWidth);
+    }
+    if (typeof snapshot.mapHeight === 'number' && Number.isFinite(snapshot.mapHeight)) {
+      this.mapHeight = Math.max(0, snapshot.mapHeight);
+    }
+    if (typeof snapshot.gridSize === 'number' && Number.isFinite(snapshot.gridSize)) {
+      this.gridSize = clampFinite(snapshot.gridSize, 10, 400, this.gridSize);
+    }
+    if (typeof snapshot.gridOpacity === 'number' && Number.isFinite(snapshot.gridOpacity)) {
+      this.gridOpacity = clampFinite(snapshot.gridOpacity, 0, 1, this.gridOpacity);
+    }
+    if (typeof snapshot.gridColor === 'string' && snapshot.gridColor) {
+      this.gridColor = snapshot.gridColor;
+    }
+    if (Array.isArray(snapshot.walls)) this.walls = sanitizeObjectArray<WallSegment>(snapshot.walls);
+    if (Array.isArray(snapshot.doors)) this.doors = sanitizeObjectArray<DoorPrimitive>(snapshot.doors);
+    if (Array.isArray(snapshot.fogExplored)) {
+      this.fogExplored = snapshot.fogExplored.filter((c): c is string => typeof c === 'string');
+    }
+    if (typeof snapshot.dynamicLightingEnabled === 'boolean') {
+      this.dynamicLightingEnabled = snapshot.dynamicLightingEnabled;
+    }
+    if (typeof snapshot.wallVisibilityEnabled === 'boolean') {
+      this.wallVisibilityEnabled = snapshot.wallVisibilityEnabled;
+    }
+    if (Array.isArray(snapshot.aoeTemplates)) {
+      this.aoeTemplates = sanitizeObjectArray<SpellAoeTemplate>(snapshot.aoeTemplates);
+    }
+    if (snapshot.ruler !== undefined) {
+      this.ruler = snapshot.ruler === null ? null : sanitizeRuler(snapshot.ruler);
+    }
+    if (Array.isArray(snapshot.overheadTiles)) {
+      this.overheadTiles = sanitizeObjectArray<OverheadTile>(snapshot.overheadTiles);
+    }
+    if (snapshot.dmViewport) {
+      this.dmViewport = sanitizeViewport(snapshot.dmViewport, this.dmViewport);
+    }
+    if (!this.lockProjectorPan && snapshot.projectorViewport) {
+      this.projectorViewport = sanitizeViewport(snapshot.projectorViewport, this.projectorViewport);
+    }
+    if (snapshot.addonState && typeof snapshot.addonState === 'object' && !Array.isArray(snapshot.addonState)) {
+      this.addonState = snapshot.addonState;
+    }
+    if (Array.isArray(snapshot.tokens)) {
+      const sanitized = sanitizeTokenList(snapshot.tokens);
+      this.tokens = options?.filterToken ? sanitized.filter(options.filterToken) : sanitized;
+      if (this.activeTokenId && !this.tokens.some((t) => t.id === this.activeTokenId)) {
+        this.activeTokenId = null;
+      }
+      this.notifyTokensChanged();
+    }
+  }
+
+  applyRemoteTokenMove(id: string, gx: number, gy: number): void {
+    if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+    let changed = false;
+    this.tokens = this.tokens.map((t) => {
+      if (t.id === id) {
+        changed = true;
+        return { ...t, x: gx, y: gy };
+      }
+      return t;
+    });
+    if (changed) this.notifyTokensChanged();
+  }
+
+  applyRemoteGrid(gridSize?: number, gridColor?: string): void {
+    if (typeof gridSize === 'number' && Number.isFinite(gridSize)) {
+      this.gridSize = clampFinite(gridSize, 10, 400, this.gridSize);
+    }
+    if (typeof gridColor === 'string' && gridColor) {
+      this.gridColor = gridColor;
+    }
+  }
+
+  applyRemoteOverheadTiles(tiles: OverheadTile[]): void {
+    this.overheadTiles = sanitizeObjectArray<OverheadTile>(tiles);
+  }
+
+  applyRemoteMapTexture(url: string, width?: number, height?: number): void {
+    if (typeof url !== 'string') return;
+    this.mapImageUrl = url;
+    if (typeof width === 'number' && Number.isFinite(width)) {
+      this.mapWidth = Math.max(0, width);
+    }
+    if (typeof height === 'number' && Number.isFinite(height)) {
+      this.mapHeight = Math.max(0, height);
+    }
+  }
+
+  applyTokensFromTokenStore(
+    incoming: CanvasToken[],
+    options: { broadcast?: boolean; persist?: boolean } = { broadcast: true, persist: true }
+  ): void {
+    this.tokens = sanitizeTokenList(incoming);
+    if (this.activeTokenId && !this.tokens.some((t) => t.id === this.activeTokenId)) {
+      this.activeTokenId = null;
+    }
+    if (options.broadcast) {
+      this.broadcast('TOKENS_SYNC', this.tokens);
+    } else if (options.persist) {
+      this.persist();
     }
   }
 
   // ── Public Mutators ────────────────────────────────────────────────────────
 
   setTokens(newTokens: CanvasToken[]) {
-    this.tokens = newTokens;
-    this.broadcast('TOKENS_SYNC', newTokens);
+    this.tokens = sanitizeTokenList(newTokens);
+    if (this.activeTokenId && !this.tokens.some((t) => t.id === this.activeTokenId)) {
+      this.activeTokenId = null;
+    }
+    this.notifyTokensChanged();
+    this.broadcast('TOKENS_SYNC', this.tokens);
   }
 
   addToken(token: CanvasToken) {
-    this.tokens = [...this.tokens, token];
+    const clean = sanitizeCanvasToken(token);
+    if (!clean) return;
+    const exists = this.tokens.some((t) => t.id === clean.id);
+    this.tokens = exists
+      ? this.tokens.map((t) => (t.id === clean.id ? clean : t))
+      : [...this.tokens, clean];
+    this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
   }
 
   removeToken(id: string) {
-    this.tokens = this.tokens.filter(t => t.id !== id);
+    this.tokens = this.tokens.filter((t) => t.id !== id);
     if (this.activeTokenId === id) {
       this.activeTokenId = null;
     }
+    this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
   }
 
   moveToken(id: string, gx: number, gy: number) {
     if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
-    this.tokens = this.tokens.map(t => {
+    this.tokens = this.tokens.map((t) => {
       if (t.id === id) {
         return { ...t, x: gx, y: gy };
       }
@@ -477,31 +891,37 @@ class CanvasStoreClass {
     // Mark surrounding cells as explored
     this.exploreAround(gx, gy, 4);
 
+    this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', $state.snapshot(this.tokens));
   }
 
   updateToken(id: string, patch: Partial<CanvasToken>) {
-    this.tokens = this.tokens.map(t => t.id === id ? { ...t, ...patch } : t);
+    this.tokens = this.tokens.map((t) => {
+      if (t.id !== id) return t;
+      return sanitizeCanvasToken({ ...t, ...patch, id: t.id }) ?? t;
+    });
     const cleanPatch: Record<string, any> = { id };
     for (const [k, v] of Object.entries(patch)) {
       if (typeof v !== 'function' && typeof v !== 'symbol') {
         cleanPatch[k] = Array.isArray(v) ? [...v] : v;
       }
     }
+    this.notifyTokensChanged();
     this.broadcast('TOKEN_UPDATE', cleanPatch);
   }
 
   toggleTokenCondition(tokenId: string, condition: string) {
-    this.tokens = this.tokens.map(t => {
+    this.tokens = this.tokens.map((t) => {
       if (t.id === tokenId) {
         const hasCond = t.conditions.includes(condition);
         const next = hasCond
-          ? t.conditions.filter(c => c !== condition)
+          ? t.conditions.filter((c) => c !== condition)
           : [...t.conditions, condition];
         return { ...t, conditions: next };
       }
       return t;
     });
+    this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
   }
 
@@ -521,12 +941,15 @@ class CanvasStoreClass {
     const targetY = -(tok.y * this.gridSize) + (screenH / 2);
 
     if (target === 'dm' || target === 'both') {
-      this.dmViewport = { ...this.dmViewport, x: targetX, y: targetY };
+      this.dmViewport = sanitizeViewport({ ...this.dmViewport, x: targetX, y: targetY }, this.dmViewport);
       this.broadcast('VIEWPORT_DM', this.dmViewport);
     }
 
     if ((target === 'projector' || target === 'both') && !this.lockProjectorPan) {
-      this.projectorViewport = { ...this.projectorViewport, x: targetX, y: targetY };
+      this.projectorViewport = sanitizeViewport(
+        { ...this.projectorViewport, x: targetX, y: targetY },
+        this.projectorViewport
+      );
       this.broadcast('VIEWPORT_PROJECTOR', this.projectorViewport);
     }
   }

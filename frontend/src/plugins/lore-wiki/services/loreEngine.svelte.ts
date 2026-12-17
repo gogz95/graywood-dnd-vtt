@@ -2,6 +2,7 @@
 // Bidirectional Markdown Lore Wiki & Theatrical Handout Engine with Svelte 5 Runes
 
 import type { PluginContext } from '$lib/types/plugin';
+import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
 
 export interface LoreArticle {
   id: string;
@@ -13,7 +14,8 @@ export interface LoreArticle {
   updatedAt: number;
 }
 
-const STORAGE_KEY = 'vtt_plugin_lore_wiki';
+const STORAGE_KEY = 'vtt_addon:lore-wiki:articles';
+const LEGACY_STORAGE_KEY = 'vtt_plugin_lore_wiki';
 
 /**
  * Pure regex-based parser extracting [[wikilink]] references from markdown text.
@@ -72,9 +74,8 @@ export class LoreEngine {
   }
 
   loadFromStorage(): void {
-    if (typeof window === 'undefined') return;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = safeStorageGetItem(STORAGE_KEY) ?? safeStorageGetItem(LEGACY_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
@@ -90,9 +91,8 @@ export class LoreEngine {
   }
 
   saveToStorage(): void {
-    if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.articles));
+      safeStorageSetItem(STORAGE_KEY, JSON.stringify(this.articles));
     } catch {
       // safe fallback on quota error
     }

@@ -1,6 +1,8 @@
 // frontend/src/plugins/smart-lighting/services/lightingBridge.svelte.ts
 // Smart Room Lighting Automation Bridge (Home Assistant / Philips Hue Webhooks)
 
+import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
+
 export interface LightingPreset {
   id: string;
   name: string;
@@ -40,21 +42,22 @@ export const BUILTIN_PRESETS: LightingPreset[] = [
   }
 ];
 
-const STORAGE_KEY = 'vtt_plugin_smart_lights';
+const STORAGE_KEY = 'vtt_addon:smart-lighting:settings';
+const LEGACY_STORAGE_KEY = 'vtt_plugin_smart_lights';
 
 export class LightingBridge {
   webhookUrl = $state<string>('');
   autoReactToCombat = $state<boolean>(true);
   activePreset = $state<LightingPreset | null>(null);
+  private flashTimers = new Set<ReturnType<typeof setTimeout>>();
 
   constructor() {
     this.loadSettings();
   }
 
   loadSettings(): void {
-    if (typeof localStorage === 'undefined') return;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = safeStorageGetItem(STORAGE_KEY) ?? safeStorageGetItem(LEGACY_STORAGE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (typeof parsed.webhookUrl === 'string') this.webhookUrl = parsed.webhookUrl;
@@ -68,9 +71,8 @@ export class LightingBridge {
   }
 
   saveSettings(): void {
-    if (typeof localStorage === 'undefined') return;
     try {
-      localStorage.setItem(
+      safeStorageSetItem(
         STORAGE_KEY,
         JSON.stringify({
           webhookUrl: this.webhookUrl,
@@ -80,6 +82,13 @@ export class LightingBridge {
     } catch {
       // safe fallback
     }
+  }
+
+  dispose(): void {
+    for (const timer of this.flashTimers) {
+      clearTimeout(timer);
+    }
+    this.flashTimers.clear();
   }
 
   setWebhookUrl(url: string): void {
@@ -131,7 +140,8 @@ export class LightingBridge {
         body: JSON.stringify(flashPreset)
       });
 
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        this.flashTimers.delete(timer);
         if (this.webhookUrl) {
           fetch(this.webhookUrl, {
             method: 'POST',
@@ -142,6 +152,7 @@ export class LightingBridge {
           }).catch(() => {});
         }
       }, durationMs);
+      this.flashTimers.add(timer);
     } catch {
       // Non-blocking: silently ignore network errors when offline
     }

@@ -1,6 +1,9 @@
 // src/lib/services/networkDiscovery.ts
 // Dynamic LAN IP resolution and Player Mobile Companion URL generation
 
+import { apiFetch } from '../network/backendHealth';
+import { safeStorageGetItem, safeStorageSetItem } from '../utils/safeStorage';
+
 export interface NetworkInfo {
   ip: string;
   port: number;
@@ -34,7 +37,7 @@ export async function getLanIp(): Promise<string> {
         const ip = await invokeFn('get_lan_ip');
         if (ip && ip !== '127.0.0.1' && ip !== 'localhost') {
           cachedLanIp = ip;
-          localStorage.setItem(STORAGE_LAN_IP_KEY, ip);
+          safeStorageSetItem(STORAGE_LAN_IP_KEY, ip);
           return ip;
         }
       }
@@ -46,16 +49,13 @@ export async function getLanIp(): Promise<string> {
   // 2. Embedded Server Network Info API
   if (typeof window !== 'undefined') {
     try {
-      const port = window.location.port || '8080';
-      const res = await fetch(`http://${window.location.hostname || 'localhost'}:${port}/api/system/network-info`, {
-        signal: AbortSignal.timeout(1500)
-      }).catch(() => fetch('/api/system/network-info', { signal: AbortSignal.timeout(1500) }));
+      const res = await apiFetch('/api/system/network-info', { timeoutMs: 1500 });
 
       if (res && res.ok) {
         const data = await res.json();
         if (data.ip && data.ip !== '127.0.0.1' && data.ip !== 'localhost') {
           cachedLanIp = data.ip;
-          localStorage.setItem(STORAGE_LAN_IP_KEY, data.ip);
+          safeStorageSetItem(STORAGE_LAN_IP_KEY, data.ip);
           return data.ip;
         }
       }
@@ -69,18 +69,16 @@ export async function getLanIp(): Promise<string> {
     const host = window.location.hostname;
     if (host && host !== 'localhost' && host !== '127.0.0.1' && !host.startsWith('127.')) {
       cachedLanIp = host;
-      localStorage.setItem(STORAGE_LAN_IP_KEY, host);
+      safeStorageSetItem(STORAGE_LAN_IP_KEY, host);
       return host;
     }
   }
 
   // 4. Stored user preference in localStorage
-  if (typeof localStorage !== 'undefined') {
-    const saved = localStorage.getItem(STORAGE_LAN_IP_KEY);
-    if (saved && saved.trim()) {
-      cachedLanIp = saved.trim();
-      return cachedLanIp;
-    }
+  const saved = safeStorageGetItem(STORAGE_LAN_IP_KEY);
+  if (saved && saved.trim()) {
+    cachedLanIp = saved.trim();
+    return cachedLanIp;
   }
 
   // Fallback
@@ -99,10 +97,11 @@ export function getLanPort(): number {
       return cachedLanPort;
     }
   }
-  if (typeof localStorage !== 'undefined') {
-    const saved = localStorage.getItem(STORAGE_LAN_PORT_KEY);
-    if (saved) {
-      cachedLanPort = parseInt(saved, 10);
+  const saved = safeStorageGetItem(STORAGE_LAN_PORT_KEY);
+  if (saved) {
+    const parsed = parseInt(saved, 10);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      cachedLanPort = parsed;
       return cachedLanPort;
     }
   }
@@ -114,9 +113,7 @@ export function getLanPort(): number {
  */
 export function setLanIp(ip: string): void {
   cachedLanIp = ip.trim();
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem(STORAGE_LAN_IP_KEY, cachedLanIp);
-  }
+  safeStorageSetItem(STORAGE_LAN_IP_KEY, cachedLanIp);
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('vtt:lan-ip-updated', { detail: { ip: cachedLanIp } }));
   }

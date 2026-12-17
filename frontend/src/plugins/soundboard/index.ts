@@ -75,7 +75,16 @@ export const soundboardPlugin: VttPlugin = {
   ],
   onInit(context: PluginContext) {
     context.storage?.set('active', true);
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+
+    if (turnHandler) {
+      window.removeEventListener('COMBAT_TURN_CHANGED', turnHandler);
+      window.removeEventListener('vtt:combat-turn-changed', turnHandler);
+    }
+    if (diceHandler) {
+      window.removeEventListener('vtt:dice-roll', diceHandler);
+    }
+    window.removeEventListener('DICE_ROLL_CRIT', playCritImpact);
 
     turnHandler = () => {
       playTurnChime();
@@ -95,7 +104,8 @@ export const soundboardPlugin: VttPlugin = {
   },
   onDestroy() {
     uiStore.isSoundboardOpen = false;
-    if (typeof window === 'undefined') return;
+    soundEngine.dispose();
+    if (typeof window === 'undefined' || typeof window.removeEventListener !== 'function') return;
     if (turnHandler) {
       window.removeEventListener('COMBAT_TURN_CHANGED', turnHandler);
       window.removeEventListener('vtt:combat-turn-changed', turnHandler);

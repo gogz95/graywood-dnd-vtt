@@ -1,6 +1,8 @@
 // campaignPersistence.ts — Persistent disk bundle utility for 5e VTT campaign states
 // Exports and imports unified campaign bundles supporting both Tauri native OS files and browser downloads.
 
+import { safeStorageGetItem, safeStorageSetItem } from './safeStorage';
+
 export interface CampaignMetadata {
   campaignName: string;
   schemaVersion: '1.0.0';
@@ -289,9 +291,13 @@ let autoSaveTimer: ReturnType<typeof setInterval> | null = null;
 export function executeAutoSave(): void {
   try {
     const bundle = buildCampaignBundle();
-    localStorage.setItem(K_AUTOSAVE_DATA, JSON.stringify(bundle));
-    localStorage.setItem(K_LAST_AUTOSAVE, String(Date.now()));
-    window.dispatchEvent(new CustomEvent('vtt:autosave-success', { detail: { timestamp: Date.now() } }));
+    const res = safeStorageSetItem(K_AUTOSAVE_DATA, JSON.stringify(bundle));
+    if (!res.ok) return;
+    const now = Date.now();
+    safeStorageSetItem(K_LAST_AUTOSAVE, String(now));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('vtt:autosave-success', { detail: { timestamp: now } }));
+    }
   } catch (err) {
     console.warn('Auto-save failed:', err);
   }
@@ -303,10 +309,12 @@ export function initAutoSaver(): () => void {
     autoSaveTimer = null;
   }
 
-  const intervalMinutes = Number(localStorage.getItem(K_AUTOSAVE_INTERVAL) || '5');
+  const rawInterval = safeStorageGetItem(K_AUTOSAVE_INTERVAL);
+  const parsed = rawInterval === null ? 5 : Number(rawInterval);
+  const intervalMinutes = Number.isFinite(parsed) ? parsed : 5;
 
-  if (intervalMinutes > 0) {
-    const intervalMs = intervalMinutes * 60 * 1000;
+  if (intervalMinutes >= 1) {
+    const intervalMs = Math.min(intervalMinutes, 1440) * 60 * 1000;
     autoSaveTimer = setInterval(() => {
       executeAutoSave();
     }, intervalMs);
@@ -321,16 +329,21 @@ export function initAutoSaver(): () => void {
 }
 
 export function setAutoSaveInterval(minutes: number): void {
-  localStorage.setItem(K_AUTOSAVE_INTERVAL, String(minutes));
+  const safeMinutes = Number.isFinite(minutes) ? Math.max(0, Math.min(1440, minutes)) : 5;
+  safeStorageSetItem(K_AUTOSAVE_INTERVAL, String(safeMinutes));
   initAutoSaver();
 }
 
 export function getLastSavedTimestamp(): number | null {
-  const raw = localStorage.getItem(K_LAST_SAVED);
-  return raw ? Number(raw) : null;
+  const raw = safeStorageGetItem(K_LAST_SAVED);
+  if (!raw) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
 }
 
 export function getLastAutosaveTimestamp(): number | null {
-  const raw = localStorage.getItem(K_LAST_AUTOSAVE);
-  return raw ? Number(raw) : null;
+  const raw = safeStorageGetItem(K_LAST_AUTOSAVE);
+  if (!raw) return null;
+  const num = Number(raw);
+  return Number.isFinite(num) ? num : null;
 }

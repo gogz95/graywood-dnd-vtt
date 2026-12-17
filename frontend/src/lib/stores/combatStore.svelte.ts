@@ -88,7 +88,18 @@ class CombatStore {
   }
 
   igniteCombat(encounterTitle: string, combatantRoster: Combatant[]) {
-    const sorted = [...combatantRoster];
+    const sorted = combatantRoster.map((c) => {
+      const maxHp = typeof c.maxHp === 'number' && Number.isFinite(c.maxHp) ? Math.max(0, c.maxHp) : 1;
+      const hp = typeof c.hp === 'number' && Number.isFinite(c.hp) ? Math.max(0, Math.min(maxHp, c.hp)) : maxHp;
+      return {
+        ...c,
+        initiative: typeof c.initiative === 'number' && Number.isFinite(c.initiative) ? c.initiative : 0,
+        dexModifier: typeof c.dexModifier === 'number' && Number.isFinite(c.dexModifier) ? c.dexModifier : 0,
+        hp,
+        maxHp,
+        conditions: Array.isArray(c.conditions) ? [...c.conditions] : [],
+      };
+    });
     this.sortCombatants(sorted);
     this.combatants = sorted;
     this.round = 1;
@@ -174,7 +185,8 @@ class CombatStore {
   }
 
   triggerConcentrationCheck(entityId: string, entityName: string, damageTaken: number, conModifier: number = 0) {
-    if (damageTaken <= 0) return;
+    if (!Number.isFinite(damageTaken) || damageTaken <= 0) return;
+    const safeConMod = Number.isFinite(conModifier) ? conModifier : 0;
     const dc = Math.max(10, Math.floor(damageTaken / 2));
     this.activeConcentrationPrompt = {
       id: `conc-${Date.now()}`,
@@ -182,13 +194,14 @@ class CombatStore {
       entityName,
       dc,
       damageTaken,
-      conModifier,
+      conModifier: safeConMod,
     };
   }
 
   rollConcentrationSave(conModifier?: number): { d20: number; total: number; success: boolean } | null {
     if (!this.activeConcentrationPrompt) return null;
-    const mod = conModifier !== undefined ? conModifier : this.activeConcentrationPrompt.conModifier;
+    const rawMod = conModifier !== undefined ? conModifier : this.activeConcentrationPrompt.conModifier;
+    const mod = Number.isFinite(rawMod) ? rawMod : 0;
     const d20 = Math.floor(Math.random() * 20) + 1;
     const total = d20 + mod;
     const success = total >= this.activeConcentrationPrompt.dc;
@@ -209,12 +222,14 @@ class CombatStore {
       );
     }
 
-    // Remove from tokenStore conditions
+    // Remove from tokenStore conditions reactively (syncs to canvasStore)
     const token = tokenStore.tokens.find((t) => t.id === id);
     if (token) {
-      token.conditions = (token.conditions ?? []).filter(
-        (c) => c.toLowerCase() !== 'concentrating'
-      );
+      tokenStore.updateToken(id, {
+        conditions: (token.conditions ?? []).filter(
+          (c) => c.toLowerCase() !== 'concentrating'
+        ),
+      });
     }
 
     // Clear prompt if matching
@@ -230,6 +245,8 @@ class CombatStore {
   }
 
   applyDamage(tokenId: string, damage: number, conModifier: number = 0) {
+    if (!Number.isFinite(damage)) return;
+    const safeConMod = Number.isFinite(conModifier) ? conModifier : 0;
     const combatant = this.combatants.find((c) => c.tokenId === tokenId);
     const actualDamage = Math.max(0, damage);
     if (combatant) {
@@ -239,7 +256,7 @@ class CombatStore {
         actualDamage > 0 &&
         combatant.conditions.some((c) => c.toLowerCase() === 'concentrating')
       ) {
-        this.triggerConcentrationCheck(combatant.tokenId, combatant.name, actualDamage, conModifier);
+        this.triggerConcentrationCheck(combatant.tokenId, combatant.name, actualDamage, safeConMod);
       }
     }
 
@@ -252,7 +269,7 @@ class CombatStore {
       actualDamage > 0 &&
       (token.conditions ?? []).some((c) => c.toLowerCase() === 'concentrating')
     ) {
-      this.triggerConcentrationCheck(token.id, token.name, actualDamage, conModifier);
+      this.triggerConcentrationCheck(token.id, token.name, actualDamage, safeConMod);
     }
 
     this.broadcastCombat();

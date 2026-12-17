@@ -1,8 +1,12 @@
 // frontend/src/plugins/soundboard/services/soundEngine.ts
 // Dependency-free Web Audio Synthesizer & Procedural Sound FX Engine
 
-const VOL_STORAGE_KEY = 'vtt_soundboard_volume';
-const MUTE_STORAGE_KEY = 'vtt_soundboard_muted';
+import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
+
+const VOL_STORAGE_KEY = 'vtt_addon:soundboard:volume';
+const MUTE_STORAGE_KEY = 'vtt_addon:soundboard:muted';
+const LEGACY_VOL_STORAGE_KEY = 'vtt_soundboard_volume';
+const LEGACY_MUTE_STORAGE_KEY = 'vtt_soundboard_muted';
 
 export class SoundEngine {
   private ctx: AudioContext | null = null;
@@ -15,31 +19,44 @@ export class SoundEngine {
   }
 
   private loadSettings(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const savedVol = localStorage.getItem(VOL_STORAGE_KEY);
-      if (savedVol !== null) {
-        const parsed = parseFloat(savedVol);
-        if (!isNaN(parsed) && parsed >= 0 && parsed <= 1) {
-          this.volume = parsed;
-        }
+    const savedVol =
+      safeStorageGetItem(VOL_STORAGE_KEY) ?? safeStorageGetItem(LEGACY_VOL_STORAGE_KEY);
+    if (savedVol !== null) {
+      const parsed = parseFloat(savedVol);
+      if (!isNaN(parsed) && parsed >= 0 && parsed <= 1) {
+        this.volume = parsed;
       }
-      const savedMute = localStorage.getItem(MUTE_STORAGE_KEY);
-      if (savedMute !== null) {
-        this.muted = savedMute === 'true';
-      }
-    } catch {
-      // Ignore storage errors
+    }
+    const savedMute =
+      safeStorageGetItem(MUTE_STORAGE_KEY) ?? safeStorageGetItem(LEGACY_MUTE_STORAGE_KEY);
+    if (savedMute !== null) {
+      this.muted = savedMute === 'true';
     }
   }
 
   private saveSettings(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(VOL_STORAGE_KEY, this.volume.toString());
-      localStorage.setItem(MUTE_STORAGE_KEY, this.muted.toString());
-    } catch {
-      // Ignore storage errors
+    safeStorageSetItem(VOL_STORAGE_KEY, this.volume.toString());
+    safeStorageSetItem(MUTE_STORAGE_KEY, this.muted.toString());
+  }
+
+  public dispose(): void {
+    if (this.masterGain) {
+      try {
+        this.masterGain.disconnect();
+      } catch {
+        // ignore disconnect errors
+      }
+      this.masterGain = null;
+    }
+    if (this.ctx) {
+      try {
+        if (typeof this.ctx.close === 'function') {
+          void this.ctx.close().catch(() => {});
+        }
+      } catch {
+        // ignore close errors
+      }
+      this.ctx = null;
     }
   }
 

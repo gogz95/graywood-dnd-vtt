@@ -2,6 +2,12 @@
 // Svelte 5 Rune-based Campaign Directory Storage & Unified Asset Pipeline Store
 
 import { compendiumDb } from '../db/compendiumDb';
+import { apiFetch } from '../network/backendHealth';
+import {
+  safeStorageGetItem,
+  safeStorageRemoveItem,
+  safeStorageSetItem,
+} from '../utils/safeStorage';
 
 export interface SubfolderStats {
   name: string;
@@ -81,17 +87,19 @@ class CampaignDirectoryStore {
   }
 
   private hydrateFromStorage() {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const storedPath = localStorage.getItem(STORAGE_KEY_PATH);
-      if (storedPath) this.directoryPath = storedPath;
+    const storedPath = safeStorageGetItem(STORAGE_KEY_PATH);
+    if (storedPath) this.directoryPath = storedPath;
 
-      const storedInfo = localStorage.getItem(STORAGE_KEY_INFO);
-      if (storedInfo) {
-        this.dirInfo = JSON.parse(storedInfo);
+    const storedInfo = safeStorageGetItem(STORAGE_KEY_INFO);
+    if (storedInfo) {
+      try {
+        const parsed = JSON.parse(storedInfo);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          this.dirInfo = parsed as CampaignDirInfo;
+        }
+      } catch {
+        // corrupted info cache; ignore
       }
-    } catch {
-      // ignore
     }
   }
 
@@ -112,22 +120,20 @@ class CampaignDirectoryStore {
   }
 
   private persist() {
-    if (typeof localStorage !== 'undefined') {
-      try {
-        if (this.directoryPath) {
-          localStorage.setItem(STORAGE_KEY_PATH, this.directoryPath);
-        } else {
-          localStorage.removeItem(STORAGE_KEY_PATH);
-        }
+    if (this.directoryPath) {
+      safeStorageSetItem(STORAGE_KEY_PATH, this.directoryPath);
+    } else {
+      safeStorageRemoveItem(STORAGE_KEY_PATH);
+    }
 
-        if (this.dirInfo) {
-          localStorage.setItem(STORAGE_KEY_INFO, JSON.stringify(this.dirInfo));
-        } else {
-          localStorage.removeItem(STORAGE_KEY_INFO);
-        }
+    if (this.dirInfo) {
+      try {
+        safeStorageSetItem(STORAGE_KEY_INFO, JSON.stringify(this.dirInfo));
       } catch {
         // ignore
       }
+    } else {
+      safeStorageRemoveItem(STORAGE_KEY_INFO);
     }
 
     if (typeof window !== 'undefined' && compendiumDb.campaignFlags) {
@@ -140,8 +146,8 @@ class CampaignDirectoryStore {
   async checkHealth(): Promise<{ accessible: boolean; path?: string | null }> {
     if (typeof window === 'undefined') return { accessible: false };
     try {
-      const res = await fetch('/api/campaign/directory/status');
-      if (res.ok) {
+      const res = await apiFetch('/api/campaign/directory/status');
+      if (res && res.ok) {
         const data = await res.json();
         return { accessible: !!data.accessible, path: data.path };
       }
@@ -155,7 +161,10 @@ class CampaignDirectoryStore {
     if (typeof window === 'undefined') return;
     await this.initFromDexie();
     try {
-      const statusRes = await fetch('/api/campaign/directory/status');
+      const statusRes = await apiFetch('/api/campaign/directory/status');
+      if (!statusRes) {
+        return;
+      }
       if (statusRes.ok) {
         const status = await statusRes.json();
         if (status.accessible && status.path) {
@@ -168,8 +177,8 @@ class CampaignDirectoryStore {
         }
       }
 
-      const res = await fetch('/api/campaign/directory/current');
-      if (res.ok) {
+      const res = await apiFetch('/api/campaign/directory/current');
+      if (res && res.ok) {
         const data = await res.json();
         if (data?.root_path || data?.path) {
           const p = data.root_path ?? data.path;
@@ -188,8 +197,8 @@ class CampaignDirectoryStore {
   async loadAssetList(): Promise<string[]> {
     if (typeof window === 'undefined') return [];
     try {
-      const res = await fetch('/api/campaign/assets');
-      if (res.ok) {
+      const res = await apiFetch('/api/campaign/assets');
+      if (res && res.ok) {
         const files: string[] = await res.json();
         this.activeAssetList = files;
         return files;

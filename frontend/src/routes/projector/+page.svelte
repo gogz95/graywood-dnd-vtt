@@ -49,6 +49,14 @@
     isTokenPlayerVisible,
     isTokenInUnexploredFog,
   } from '../../lib/canvas/ProjectorSyncService';
+  import { safeStorageGetItem, safeStorageSetItem } from '../../lib/utils/safeStorage';
+  import {
+    clampFinite,
+    sanitizeViewportTransform,
+    MIN_STORE_ZOOM,
+    MAX_STORE_ZOOM,
+    MAX_PAN_OFFSET,
+  } from '../../lib/canvas/viewportMath';
 
   interface ProjectorPing {
     x: number;
@@ -101,16 +109,17 @@
   let activeHandout = $state<HandoutPayload | null>(null);
 
   // Tabletop 1-inch physical calibration & TV orientation
+  function parseSavedRotation(raw: string | null): ScreenRotation {
+    const n = Number(raw);
+    return n === 90 || n === 180 || n === 270 ? n : 0;
+  }
+
   let showPhysicalCalibration = $state(false);
   let projectorRotation = $state<ScreenRotation>(
-    typeof localStorage !== 'undefined'
-      ? (Number(localStorage.getItem('vtt_projector_rotation')) as ScreenRotation) || 0
-      : 0
+    parseSavedRotation(safeStorageGetItem('vtt_projector_rotation'))
   );
   let physicalPpi = $state(
-    typeof localStorage !== 'undefined'
-      ? Number(localStorage.getItem('vtt_projector_physical_ppi')) || 96
-      : 96
+    clampFinite(Number(safeStorageGetItem('vtt_projector_physical_ppi')), 20, 400, 96)
   );
 
   // Camera mirror state is canonically owned by projectorStore.isCameraLocked
@@ -122,12 +131,11 @@
   }
 
   function applyPhysicalScale(ppi: number) {
-    physicalPpi = ppi;
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('vtt_projector_physical_ppi', String(ppi));
-    }
+    const safePpi = clampFinite(ppi, 20, 400, 96);
+    physicalPpi = safePpi;
+    safeStorageSetItem('vtt_projector_physical_ppi', String(safePpi));
     const updated = lockToOneInchScale(
-      ppi,
+      safePpi,
       canvasStore.projectorViewport,
       canvasStore.gridSize || 60,
       window.innerWidth,
@@ -198,23 +206,19 @@
         octx.drawImage(img, 0, 0, offscreen.width, offscreen.height);
       }
 
-      // 4. Assign new texture to active rendering
+      // 4. Assign new texture to active rendering (remote-safe, non-echoing)
       mapImg = img;
-      canvasStore.setBackgroundTexture({
+      canvasStore.applyRemoteMapTexture(
         url,
-        width: width || img.naturalWidth || 1920,
-        height: height || img.naturalHeight || 1080,
-      });
+        width || img.naturalWidth || 1920,
+        height || img.naturalHeight || 1080
+      );
 
       // 5. Allow 1 frame buffer to ensure GPU upload commit
       await new Promise((r) => requestAnimationFrame(r));
     } catch (err) {
       console.warn('Projector: Failed to preload map texture:', err);
-      canvasStore.setBackgroundTexture({
-        url,
-        width: width || 1920,
-        height: height || 1080,
-      });
+      canvasStore.applyRemoteMapTexture(url, width || 1920, height || 1080);
     } finally {
       // 6. Disengage blackout curtain
       isPreloadingMap = false;
@@ -232,8 +236,8 @@
 
   function syncCanvasDimensions() {
     if (!canvasEl) return;
-    const w = window.innerWidth;
-    const h = window.innerHeight;
+    const w = Math.max(0, Math.floor(window.innerWidth || 0));
+    const h = Math.max(0, Math.floor(window.innerHeight || 0));
     if (canvasEl.width !== w || canvasEl.height !== h) {
       canvasEl.width = w;
       canvasEl.height = h;
@@ -245,17 +249,16 @@
     ctx = canvasEl.getContext('2d');
     syncCanvasDimensions();
 
-    if (typeof localStorage !== 'undefined') {
-      const savedPpi = localStorage.getItem('vtt_projector_physical_ppi');
-      if (savedPpi) {
-        physicalPpi = Number(savedPpi) || 96;
-      }
+    const savedPpi = safeStorageGetItem('vtt_projector_physical_ppi');
+    if (savedPpi) {
+      physicalPpi = clampFinite(Number(savedPpi), 20, 400, 96);
     }
 
     cleanupSync = initProjectorSyncListener((msg: SyncMessage) => {
       switch (msg.type) {
         case 'SYNC_FULL_STATE': {
           const snapshot = msg.payload;
+          if (!snapshot || typeof snapshot !== 'object') break;
           if (snapshot.mapImageUrl) {
             preloadAndTransitionMap(
               snapshot.mapImageUrl,
@@ -263,54 +266,31 @@
               snapshot.mapHeight || 1080
             );
           }
-          if (snapshot.gridSize) {
-            canvasStore.setGridSize(snapshot.gridSize);
-          }
-          if (snapshot.gridColor) {
-            canvasStore.setGridColor(snapshot.gridColor);
-          }
-          if (snapshot.walls && snapshot.doors) {
-            canvasStore.setWallsAndDoors(snapshot.walls, snapshot.doors);
-          }
-          if (snapshot.fogExplored) {
-            canvasStore.carveFog(snapshot.fogExplored);
-          }
-          // Overwrite projector canvas layers while automatically stripping DM-only markers
-          if (snapshot.tokens) {
-            canvasStore.setTokens(filterPlayerVisibleTokens(snapshot.tokens));
-          }
-          if (snapshot.aoeTemplates) {
-            canvasStore.clearAoeTemplates();
-            for (const aoe of snapshot.aoeTemplates) {
-              if (aoe.isPublic) canvasStore.addAoeTemplate(aoe);
-            }
-          }
-          if (snapshot.ruler) {
-            canvasStore.setRuler(snapshot.ruler.isPublic ? snapshot.ruler : null);
-          }
-          if (snapshot.overheadTiles) {
-            canvasStore.setOverheadTiles(snapshot.overheadTiles);
-          }
-          // Ensure the projector viewport operates independently of DM panning if locked/decoupled
-          if (!canvasStore.lockProjectorPan && snapshot.projectorViewport) {
-            canvasStore.setProjectorViewport(snapshot.projectorViewport);
-          }
+          canvasStore.hydrateFromRemoteSnapshot(
+            {
+              ...snapshot,
+              aoeTemplates: Array.isArray(snapshot.aoeTemplates)
+                ? snapshot.aoeTemplates.filter((a) => a.isPublic)
+                : undefined,
+              ruler: snapshot.ruler?.isPublic ? snapshot.ruler : null,
+            },
+            { filterToken: isTokenPlayerVisible }
+          );
           break;
         }
         case 'OVERHEAD_TILES_SYNC': {
-          canvasStore.setOverheadTiles(msg.payload || []);
+          canvasStore.applyRemoteOverheadTiles(msg.payload || []);
           break;
         }
         case 'TOKEN_MOVE': {
           const tok = canvasStore.tokens.find(t => t.id === msg.tokenId);
           if (tok && tok.isVisible !== false) {
-            canvasStore.moveToken(msg.tokenId, msg.x, msg.y);
+            canvasStore.applyRemoteTokenMove(msg.tokenId, msg.x, msg.y);
           }
           break;
         }
         case 'GRID_UPDATE': {
-          canvasStore.setGridSize(msg.gridSize);
-          canvasStore.setGridColor(msg.gridColor);
+          canvasStore.applyRemoteGrid(msg.gridSize, msg.gridColor);
           break;
         }
         case 'MAP_TEXTURE_UPDATE': {
@@ -438,7 +418,11 @@
       window.removeEventListener('vtt:ping-point', onPingEvent);
       canvasStore.remoteViewportHandler = null;
       projectorSyncService.clearTarget();
-      cleanupSync?.();
+      if (cleanupSync) {
+        const fn = cleanupSync;
+        cleanupSync = null;
+        fn();
+      }
       channel?.close();
       unsubBroadcaster();
       if (rafId) cancelAnimationFrame(rafId);
@@ -446,7 +430,11 @@
   });
 
   onDestroy(() => {
-    cleanupSync?.();
+    if (cleanupSync) {
+      const fn = cleanupSync;
+      cleanupSync = null;
+      fn();
+    }
     if (rafId) cancelAnimationFrame(rafId);
   });
 
@@ -529,8 +517,13 @@
     if (!ctx || !canvasEl) return;
     const w = canvasEl.width;
     const h = canvasEl.height;
-    const vp = canvasStore.projectorViewport;
-    const gridSize = canvasStore.gridSize;
+    if (w <= 0 || h <= 0) return;
+    const vp = sanitizeViewportTransform(
+      canvasStore.projectorViewport,
+      { x: 0, y: 0, zoom: 1 },
+      { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
+    const gridSize = clampFinite(canvasStore.gridSize, 10, 400, 60);
 
     ctx.clearRect(0, 0, w, h);
     ctx.save();

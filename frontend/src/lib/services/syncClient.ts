@@ -13,17 +13,21 @@ class SyncClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private isManuallyClosed = false;
+  private isOfflinePaused = false;
+  private readonly maxOfflineRetries = 5;
 
   private lastHostname = 'localhost';
   private lastPort: number | undefined = undefined;
   private listenersAttached = false;
 
   connect(hostname = 'localhost', port?: number) {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
 
     this.lastHostname = hostname;
     this.lastPort = port;
     this.isManuallyClosed = false;
+    this.isOfflinePaused = false;
+    this.retryCount = 0;
 
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -35,16 +39,23 @@ class SyncClient {
     }
 
     this.attachWakeListeners();
+    this.openSocket();
+  }
+
+  private openSocket() {
+    if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
+    if (this.isManuallyClosed || this.isOfflinePaused) return;
 
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const targetHost = (hostname && port) ? `${hostname}:${port}` : window.location.host;
+      const targetHost = (this.lastHostname && this.lastPort) ? `${this.lastHostname}:${this.lastPort}` : window.location.host;
       const url = `${protocol}//${targetHost}/ws`;
 
       this.ws = new WebSocket(url);
 
       this.ws.onopen = () => {
         this.isConnected = true;
+        this.isOfflinePaused = false;
         this.retryCount = 0;
         this.startHeartbeat();
 
@@ -161,16 +172,21 @@ class SyncClient {
   }
 
   private scheduleReconnect() {
-    if (this.isManuallyClosed) return;
+    if (this.isManuallyClosed || this.isOfflinePaused) return;
     if (this.reconnectTimer) return;
 
-    // Exponential backoff capped at 16 seconds
-    const delay = Math.min(16000, 1000 * Math.pow(2, this.retryCount));
+    if (this.retryCount >= this.maxOfflineRetries) {
+      this.isOfflinePaused = true;
+      return;
+    }
+
+    // Exponential backoff capped at 30 seconds
+    const delay = Math.min(30000, 1000 * Math.pow(2, this.retryCount));
     this.retryCount += 1;
 
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect(this.lastHostname, this.lastPort);
+      this.openSocket();
     }, delay);
   }
 
@@ -191,8 +207,12 @@ class SyncClient {
       }
     };
 
+    const handleOnline = () => {
+      this.connect(this.lastHostname, this.lastPort);
+    };
+
     document.addEventListener('visibilitychange', handleWakeOrFocus);
-    window.addEventListener('online', handleWakeOrFocus);
+    window.addEventListener('online', handleOnline);
     window.addEventListener('focus', handleWakeOrFocus);
   }
 

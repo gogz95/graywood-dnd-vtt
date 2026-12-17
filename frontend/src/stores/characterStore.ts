@@ -1,5 +1,11 @@
 import { writable, get } from 'svelte/store';
 import { compendiumDb } from '$lib/db/compendiumDb';
+import { apiFetch } from '$lib/network/backendHealth';
+import {
+  safeStorageGetItem,
+  safeStorageRemoveItem,
+  safeStorageSetItem,
+} from '$lib/utils/safeStorage';
 import type {
   Character,
   PublicRosterEntry,
@@ -137,9 +143,10 @@ function createDefaultInventory(characterId: string): InventoryItem[] {
 export async function fetchRoster(): Promise<void> {
   rosterLoadedStore.set(false);
   try {
-    const res = await fetch('/api/characters/roster');
-    if (!res.ok) {
-      throw new Error(`Failed to fetch roster: ${res.statusText}`);
+    const res = await apiFetch('/api/characters/roster');
+    if (!res || !res.ok) {
+      rosterStore.set([]);
+      return;
     }
     const data = await res.json();
     if (data.success && Array.isArray(data.characters)) {
@@ -161,22 +168,38 @@ export async function claimCharacter(characterId: string, pin: string): Promise<
   claimErrorStore.set(null);
 
   try {
-    const res = await fetch('/api/characters/claim', {
+    const res = await apiFetch('/api/characters/claim', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ character_id: characterId, pin }),
+      bypassBackoff: true,
     });
 
-    const data: ClaimResponse = await res.json();
+    if (!res) {
+      claimErrorStore.set('Server unreachable');
+      isClaimingStore.set(false);
+      return false;
+    }
+
+    let data: ClaimResponse;
+    try {
+      data = await res.json();
+    } catch {
+      claimErrorStore.set('Invalid server response');
+      isClaimingStore.set(false);
+      return false;
+    }
 
     if (!res.ok || !data.success) {
-      throw new Error('Invalid 4-digit PIN for selected character');
+      claimErrorStore.set('Invalid 4-digit PIN for selected character');
+      isClaimingStore.set(false);
+      return false;
     }
 
     // Persist authenticated credentials in localStorage for auto-reconnect
-    localStorage.setItem(STORAGE_CHAR_ID_KEY, characterId);
-    localStorage.setItem(STORAGE_PIN_KEY, pin);
-    localStorage.setItem(STORAGE_TOKEN_KEY, data.token);
+    safeStorageSetItem(STORAGE_CHAR_ID_KEY, characterId);
+    safeStorageSetItem(STORAGE_PIN_KEY, pin);
+    safeStorageSetItem(STORAGE_TOKEN_KEY, data.token);
 
     tokenStore.set(data.token);
     characterStore.set(data.character);
@@ -197,8 +220,8 @@ export async function claimCharacter(characterId: string, pin: string): Promise<
 }
 
 export async function autoReconnect(): Promise<boolean> {
-  const savedCharId = localStorage.getItem(STORAGE_CHAR_ID_KEY);
-  const savedPin = localStorage.getItem(STORAGE_PIN_KEY);
+  const savedCharId = safeStorageGetItem(STORAGE_CHAR_ID_KEY);
+  const savedPin = safeStorageGetItem(STORAGE_PIN_KEY);
 
   if (savedCharId && savedPin && savedPin.length === 4) {
     return await claimCharacter(savedCharId, savedPin);
@@ -207,9 +230,9 @@ export async function autoReconnect(): Promise<boolean> {
 }
 
 export function disconnectCharacter(): void {
-  localStorage.removeItem(STORAGE_CHAR_ID_KEY);
-  localStorage.removeItem(STORAGE_PIN_KEY);
-  localStorage.removeItem(STORAGE_TOKEN_KEY);
+  safeStorageRemoveItem(STORAGE_CHAR_ID_KEY);
+  safeStorageRemoveItem(STORAGE_PIN_KEY);
+  safeStorageRemoveItem(STORAGE_TOKEN_KEY);
 
   characterStore.set(null);
   tokenStore.set(null);
@@ -234,7 +257,7 @@ export async function mutateHp(newHp: number, tempHp?: number): Promise<void> {
   characterStore.update((c) => (c ? { ...c, current_hp: clampedHp, temp_hp: finalTempHp } : null));
 
   try {
-    const res = await fetch('/api/characters/action', {
+    const res = await apiFetch('/api/characters/action', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -251,7 +274,7 @@ export async function mutateHp(newHp: number, tempHp?: number): Promise<void> {
       }),
     });
 
-    if (res.ok) {
+    if (res && res.ok) {
       const data: ActionResponse = await res.json();
       if (data.character) {
         characterStore.set(data.character);
@@ -270,7 +293,7 @@ export async function toggleBlackOrb(isSealed: boolean): Promise<void> {
   characterStore.update((c) => (c ? { ...c, is_orb_sealed: isSealed } : null));
 
   try {
-    await fetch('/api/characters/action', {
+    await apiFetch('/api/characters/action', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -379,7 +402,7 @@ export async function executeShortRest(
 
   // Notify backend SQLite
   try {
-    await fetch('/api/characters/action', {
+    await apiFetch('/api/characters/action', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -441,7 +464,7 @@ export async function executeLongRest(): Promise<void> {
 
   // Notify backend SQLite
   try {
-    await fetch('/api/characters/action', {
+    await apiFetch('/api/characters/action', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

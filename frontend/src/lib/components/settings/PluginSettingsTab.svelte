@@ -18,6 +18,7 @@
   });
 
   async function handleToggle(id: string) {
+    if (pendingId === id || pluginHost.isPending(id)) return;
     pendingId = id;
     try {
       await pluginHost.toggle(id);
@@ -125,6 +126,11 @@
             <p class="text-[11px] text-slate-400 mt-0.5 truncate" title={addon.description}>
               {addon.description || addon.id}
             </p>
+            {#if addon.error}
+              <p class="text-[10px] text-rose-400 mt-0.5 truncate" title={addon.error}>
+                ⚠ Auto-disabled: {addon.error}
+              </p>
+            {/if}
           </div>
 
           <button
@@ -132,7 +138,7 @@
             role="switch"
             aria-checked={addon.enabled}
             aria-label={addon.enabled ? `Disable ${addon.name}` : `Enable ${addon.name}`}
-            disabled={pendingId === addon.id}
+            disabled={pendingId === addon.id || pluginHost.isPending(addon.id)}
             onclick={() => handleToggle(addon.id)}
             class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-50 {addon.enabled
               ? 'bg-emerald-600 border-emerald-500'

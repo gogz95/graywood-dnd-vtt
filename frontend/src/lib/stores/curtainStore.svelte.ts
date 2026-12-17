@@ -2,6 +2,8 @@
 // Authoritative DM Staging Curtain ("Blackout Veil") store in Svelte 5 runes.
 // Synchronizes across dual windows/screens via BroadcastChannel and backend /api/scene/curtain
 
+import { apiFetch } from '../network/backendHealth';
+
 class CurtainStore {
   active = $state(false);
   splashImageUrl = $state<string | undefined>(undefined);
@@ -90,29 +92,21 @@ class CurtainStore {
     // Optimistically update & broadcast immediately across windows
     this.set(next, splashUrl);
 
-    try {
-      await fetch('/api/scene/curtain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: next, splash_image_url: splashUrl }),
-      });
-    } catch {
-      // Offline fallback
-    }
+    await apiFetch('/api/scene/curtain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active: next, splash_image_url: splashUrl }),
+    });
   }
 
   async setActive(active: boolean, splashUrl?: string) {
     this.set(active, splashUrl);
 
-    try {
-      await fetch('/api/scene/curtain', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active, splash_image_url: splashUrl }),
-      });
-    } catch {
-      // Offline fallback
-    }
+    await apiFetch('/api/scene/curtain', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active, splash_image_url: splashUrl }),
+    });
   }
 }
 

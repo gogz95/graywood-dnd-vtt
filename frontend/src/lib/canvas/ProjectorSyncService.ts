@@ -9,6 +9,13 @@
 import { broadcastBattlematUpdate, type SyncMessage } from '../services/battlematSyncBridge';
 import { broadcastViewport as broadcastCompanionViewport } from '../services/companionSync';
 import type { ViewportTransform } from '../../stores/canvasStore.svelte';
+import {
+  clampFinite,
+  sanitizeViewportTransform,
+  MIN_STORE_ZOOM,
+  MAX_STORE_ZOOM,
+  MAX_PAN_OFFSET,
+} from './viewportMath';
 
 export interface ProjectorViewportTarget {
   x: number;
@@ -28,13 +35,26 @@ class ProjectorSyncService {
   private lastBroadcastAt = 0;
   private throttleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingViewport: ProjectorViewportTarget | null = null;
+  private pendingFollowDm = true;
   private target: ProjectorViewportTarget | null = null;
   private targetMode: ViewportTargetMode = 'mirror';
 
   // ── Projector side: lerp target management ──────────────────────────────
 
   setTarget(vp: ProjectorViewportTarget, mode: ViewportTargetMode = 'mirror'): void {
-    this.target = { ...vp };
+    if (!vp || typeof vp !== 'object') return;
+    if (!Number.isFinite(vp.x) && !Number.isFinite(vp.y) && !Number.isFinite(vp.scale)) {
+      return;
+    }
+    const fallback = this.target
+      ? { x: this.target.x, y: this.target.y, zoom: this.target.scale }
+      : { x: 0, y: 0, zoom: 1 };
+    const safe = sanitizeViewportTransform(
+      { x: vp.x, y: vp.y, zoom: vp.scale },
+      fallback,
+      { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
+    this.target = { x: safe.x, y: safe.y, scale: safe.zoom };
     this.targetMode = mode;
   }
 
@@ -59,10 +79,16 @@ class ProjectorSyncService {
    */
   tick(dtMs: number, current: ViewportTransform): ViewportTransform | null {
     if (!this.target) return null;
-    const k = 1 - Math.exp(-Math.max(0, dtMs) / LERP_TAU_MS);
-    const nx = current.x + (this.target.x - current.x) * k;
-    const ny = current.y + (this.target.y - current.y) * k;
-    const ns = current.zoom + (this.target.scale - current.zoom) * k;
+    const safeCurrent = sanitizeViewportTransform(
+      current,
+      { x: this.target.x, y: this.target.y, zoom: this.target.scale },
+      { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
+    const dt = clampFinite(dtMs, 0, 1000, 16);
+    const k = 1 - Math.exp(-dt / LERP_TAU_MS);
+    const nx = safeCurrent.x + (this.target.x - safeCurrent.x) * k;
+    const ny = safeCurrent.y + (this.target.y - safeCurrent.y) * k;
+    const ns = safeCurrent.zoom + (this.target.scale - safeCurrent.zoom) * k;
 
     const settled =
       Math.abs(this.target.x - nx) < SNAP_DISTANCE_PX &&
@@ -74,25 +100,38 @@ class ProjectorSyncService {
       this.target = null;
       return snapped;
     }
-    return { x: nx, y: ny, zoom: ns };
+    return sanitizeViewportTransform(
+      { x: nx, y: ny, zoom: ns },
+      safeCurrent,
+      { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
   }
 
   // ── DM side: throttled outgoing viewport broadcast ──────────────────────
 
   broadcastViewport(vp: ProjectorViewportTarget, followDm = true): void {
+    const safe = sanitizeViewportTransform(
+      { x: vp?.x, y: vp?.y, zoom: vp?.scale },
+      { x: 0, y: 0, zoom: 1 },
+      { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+    );
+    const cleanTarget: ProjectorViewportTarget = { x: safe.x, y: safe.y, scale: safe.zoom };
+
     const now = Date.now();
     if (now - this.lastBroadcastAt >= VIEWPORT_THROTTLE_MS) {
-      this.flushViewport(vp, followDm);
+      this.flushViewport(cleanTarget, followDm);
       return;
     }
     // Trailing edge: coalesce bursts into one final send.
-    this.pendingViewport = { ...vp };
+    this.pendingViewport = cleanTarget;
+    this.pendingFollowDm = followDm;
     if (!this.throttleTimer) {
       this.throttleTimer = setTimeout(() => {
         this.throttleTimer = null;
         const pending = this.pendingViewport;
+        const pendingFollow = this.pendingFollowDm;
         this.pendingViewport = null;
-        if (pending) this.flushViewport(pending, followDm);
+        if (pending) this.flushViewport(pending, pendingFollow);
       }, VIEWPORT_THROTTLE_MS - (now - this.lastBroadcastAt));
     }
   }

@@ -1,6 +1,8 @@
 // timeStore.svelte.ts — In-Game Temporal Clock (Svelte 5 Runes)
 // Binds to backend Axum /api/campaign/time endpoints and vtt:time-update WebSocket events.
 
+import { apiFetch } from '../network/backendHealth';
+
 export type WeatherMode = 'none' | 'rain' | 'snow' | 'fog' | 'embers';
 
 export interface CalendarMonth {
@@ -75,8 +77,8 @@ function createTimeStore() {
   /** Fetch current time from backend and hydrate state. */
   async function fetchTime(): Promise<void> {
     try {
-      const res = await fetch('/api/campaign/time');
-      if (!res.ok) return;
+      const res = await apiFetch('/api/campaign/time');
+      if (!res || !res.ok) return;
       const data = await res.json();
       state.epochDays = data.epoch_days ?? data.epochDays ?? 0;
       state.currentEpochSeconds = data.current_epoch_seconds ?? data.currentEpochSeconds ?? 43200;
@@ -99,12 +101,12 @@ function createTimeStore() {
     const newTotalSeconds = priorTotalSeconds + seconds;
 
     try {
-      const res = await fetch('/api/campaign/time/advance', {
+      const res = await apiFetch('/api/campaign/time/advance', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ seconds }),
       });
-      if (res.ok) {
+      if (res && res.ok) {
         const data = await res.json();
         state.epochDays = data.epoch_days ?? data.epochDays ?? state.epochDays;
         state.currentEpochSeconds = data.current_epoch_seconds ?? data.currentEpochSeconds ?? state.currentEpochSeconds;

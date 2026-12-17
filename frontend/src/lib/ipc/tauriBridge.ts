@@ -1,4 +1,5 @@
 import type { ActiveCombatant, MonsterStatBlock } from '../../types/combat';
+import { apiFetch } from '../network/backendHealth';
 
 export interface SpawnCombatantPayload {
   encounter_id: string;
@@ -235,8 +236,8 @@ export async function searchCampaignFts(query: string): Promise<FtsSearchResult[
   }
 
   try {
-    const res = await fetch(`/api/lore/search?q=${encodeURIComponent(query)}`);
-    if (res.ok) {
+    const res = await apiFetch(`/api/lore/search?q=${encodeURIComponent(query)}`);
+    if (res && res.ok) {
       const data = await res.json();
       return (data || []).map((item: any) => ({
         entity_id: item.id || '',

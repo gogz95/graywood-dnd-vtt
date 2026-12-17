@@ -44,21 +44,54 @@
   let pluginTabs = $derived(pluginHost.getSlotBindings('sidebar_tab'));
   let activePluginTab = $state<string | null>(null);
 
+  $effect(() => {
+    if (
+      activePluginTab &&
+      !pluginTabs.some((t) => `${t.pluginId}:${t.title}` === activePluginTab)
+    ) {
+      activePluginTab = null;
+    }
+  });
+
   const mountPluginSlot: Action<HTMLElement, ActiveSlotBinding | null> = (node, binding) => {
     let instance: { destroy?: () => void } | void;
+    let cleaned = false;
+
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      if (instance && typeof instance.destroy === 'function') {
+        try {
+          instance.destroy();
+        } catch (err) {
+          console.warn('[SidebarNav] Plugin slot destroy failed:', err);
+        }
+      }
+      instance = undefined;
+      node.innerHTML = '';
+    };
 
     $effect(() => {
+      cleaned = false;
       if (binding) {
         node.innerHTML = '';
-        instance = binding.mount(node, pluginHost.createContext(binding.pluginId));
-      }
-      return () => {
-        if (instance && typeof instance.destroy === 'function') {
-          instance.destroy();
+        try {
+          instance = binding.mount(node, pluginHost.createContext(binding.pluginId));
+        } catch (err) {
+          node.innerHTML = '';
+          instance = undefined;
+          activePluginTab = null;
+          pluginHost.reportAddonError(binding.pluginId, 'slot:sidebar_tab', err);
         }
-        node.innerHTML = '';
-      };
+      }
+      return cleanup;
     });
+
+    return {
+      destroy() {
+        cleanup();
+      }
+    };
   };
 
   // Screen Real Estate: Docked icon-rail mode vs. fully expanded navigation panel

@@ -2,6 +2,7 @@
 // Source Engine & Co-Pilot Store with FTS5 and Local AI Fallback
 
 import { searchGroundedSources, type SearchResultMatch } from '../services/sourceSearch';
+import { apiFetch } from '../network/backendHealth';
 
 export type SearchEngineStatus = 'Ready' | 'Searching' | 'Ollama Offline - Using Keyword Search';
 
@@ -39,8 +40,8 @@ class SourceEngineStore {
 
     try {
       // 1. Query relative endpoint /api/lore/search?q=...
-      const res = await fetch(`/api/lore/search?q=${encodeURIComponent(q)}`);
-      if (res.ok) {
+      const res = await apiFetch(`/api/lore/search?q=${encodeURIComponent(q)}`);
+      if (res && res.ok) {
         const data = await res.json();
         if (data && data.success && Array.isArray(data.matches) && data.matches.length > 0) {
           this.results = data.matches;

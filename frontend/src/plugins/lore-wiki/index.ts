@@ -31,7 +31,7 @@ export const loreWikiPlugin: VttPlugin = {
       }
     },
     {
-      slot: 'canvas_overlay',
+      slot: 'modal',
       title: 'Handout Presentation Layer',
       icon: 'scroll',
       mount(container: HTMLElement, context: PluginContext) {

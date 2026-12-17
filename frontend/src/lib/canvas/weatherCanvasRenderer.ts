@@ -57,6 +57,7 @@ export class WeatherCanvasRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D | null = null;
   private animId: number | null = null;
+  private destroyed = false;
 
   public weatherType: WeatherType = 'clear';
   public intensity: number = 0.5; // 0.0 - 1.0
@@ -175,10 +176,18 @@ export class WeatherCanvasRenderer {
   }
 
   public start(): void {
-    if (this.animId) return;
+    if (this.destroyed || this.animId) return;
     const render = (time: number) => {
+      if (this.destroyed) {
+        this.animId = null;
+        return;
+      }
       this.tick(time);
-      this.animId = requestAnimationFrame(render);
+      if (!this.destroyed) {
+        this.animId = requestAnimationFrame(render);
+      } else {
+        this.animId = null;
+      }
     };
     this.animId = requestAnimationFrame(render);
   }
@@ -191,6 +200,7 @@ export class WeatherCanvasRenderer {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     this.stop();
     this.ctx = null;
     this.rainDrops = [];

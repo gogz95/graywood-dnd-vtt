@@ -1,14 +1,19 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { ingestUniversalFile, ingestionProgressStore } from './universalIngestionEngine';
 import { importUniversalMap } from '../services/mapImporter';
 import { sourceDb } from '../db/sourceStore';
 import { mapsDb } from '../db/mapsDb';
 import { compendiumDb } from '../db/compendiumDb';
+import { compendiumStore } from '../stores/compendiumStore.svelte';
 import { routeAsset } from '../services/ingest/subsystemRouter';
 import type { IngestQueueItem } from '../services/ingest/ingestTypes';
 
 describe('Source Ingestion Engine & Map Importer Pipeline', () => {
+  beforeAll(async () => {
+    await vi.waitFor(() => expect(compendiumStore.isLoading).toBe(false), { timeout: 5000 });
+  });
+
   beforeEach(async () => {
     await sourceDb.documents.clear();
     await sourceDb.chunks.clear();
@@ -16,6 +21,7 @@ describe('Source Ingestion Engine & Map Importer Pipeline', () => {
     await mapsDb.atlasMaps.clear();
     await compendiumDb.monsters.clear();
     await compendiumDb.spells.clear();
+    await compendiumDb.items.clear();
   });
 
   it('parses UVTT (.dd2vtt / .uvtt) battlemap and extracts grid, dimensions, walls, doors, and lights', async () => {

@@ -29,6 +29,11 @@
   import { hotkeyManager } from '../../lib/services/hotkeyManager';
   import type { CompanionAnimal } from '../../lib/types/character';
   import {
+    safeStorageGetItem,
+    safeStorageRemoveItem,
+    safeStorageSetItem,
+  } from '../../lib/utils/safeStorage';
+  import {
     sendTradeOffer,
     acceptTradeOffer,
     declineTradeOffer,
@@ -218,16 +223,16 @@
   // Session Notes (LocalStorage Keyed by Character ID)
   let personalNotes = $state('');
   $effect(() => {
-    if (character && typeof localStorage !== 'undefined') {
-      personalNotes = localStorage.getItem(`vtt_player_notes_${character.id}`) || '';
+    if (character) {
+      personalNotes = safeStorageGetItem(`vtt_player_notes_${character.id}`) || '';
     }
   });
 
   function handleNotesInput(e: Event) {
     const val = (e.target as HTMLTextAreaElement).value;
     personalNotes = val;
-    if (character && typeof localStorage !== 'undefined') {
-      localStorage.setItem(`vtt_player_notes_${character.id}`, val);
+    if (character) {
+      safeStorageSetItem(`vtt_player_notes_${character.id}`, val);
     }
   }
 
@@ -250,10 +255,12 @@
   let partyRoster = $state<Array<{ id: string; name: string; class: string; level: number; pin: string; isOrbSealed?: boolean }>>([]);
 
   function loadPartyRoster() {
-    if (typeof localStorage === 'undefined') return;
     try {
-      const raw = localStorage.getItem('vtt_party_roster');
-      if (raw) partyRoster = JSON.parse(raw);
+      const raw = safeStorageGetItem('vtt_party_roster');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        partyRoster = Array.isArray(parsed) ? parsed : [];
+      }
     } catch {
       partyRoster = [];
     }
@@ -398,7 +405,7 @@
     // 1. Check URL for Jackbox-style ?pin=XXXX or cached session in localStorage
     const urlParams = new URLSearchParams(window.location.search);
     const pinParam = urlParams.get('pin');
-    const cachedPin = typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_active_pin') : null;
+    const cachedPin = safeStorageGetItem('vtt_active_pin');
 
     if (pinParam !== null) {
       const pinStr = String(pinParam).trim();
@@ -492,7 +499,7 @@
         });
       } else {
         // Auto-reconnect with cached PIN if connection drops
-        const savedPin = typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_active_pin') : null;
+        const savedPin = safeStorageGetItem('vtt_active_pin');
         if (savedPin && savedPin.length === 4 && !isConnecting) {
           attemptPinLogin(savedPin);
         }
@@ -502,7 +509,7 @@
     // 7. Tab-Sleep & Network Reconnection: reconnect automatically when tab wakes up or network recovers
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        const savedPin = localStorage.getItem('vtt_active_pin');
+        const savedPin = safeStorageGetItem('vtt_active_pin');
         if (savedPin && (!isAuthenticated || !character)) {
           attemptPinLogin(savedPin);
         } else if (savedPin && isAuthenticated) {
@@ -515,7 +522,7 @@
     };
 
     const handleOnline = () => {
-      const savedPin = typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_active_pin') : null;
+      const savedPin = safeStorageGetItem('vtt_active_pin');
       if (savedPin && savedPin.length === 4 && (!isAuthenticated || !character)) {
         attemptPinLogin(savedPin);
       }
@@ -544,9 +551,7 @@
   });
 
   function triggerAuthFailure(msg = 'Wrong PIN') {
-    if (typeof localStorage !== 'undefined') {
-      localStorage.removeItem('vtt_active_pin');
-    }
+    safeStorageRemoveItem('vtt_active_pin');
     // Drop adopted credentials so a rejected session cannot be inherited onward.
     clearLocalAuth();
     authError = msg;
@@ -576,10 +581,12 @@
 
     // Verify against local party roster storage
     try {
-      const rawRoster = localStorage.getItem('vtt_party_roster');
+      const rawRoster = safeStorageGetItem('vtt_party_roster');
       if (rawRoster) {
         const roster = JSON.parse(rawRoster);
-        const match = roster.find((m: any) => String(m.pin).trim() === String(pin).trim());
+        const match = Array.isArray(roster)
+          ? roster.find((m: any) => m && String(m.pin).trim() === String(pin).trim())
+          : null;
         if (match) {
           const isStowed = Boolean(match.isOrbSealed || match.isStowed || match.inReserve);
           if (isStowed) {
@@ -615,17 +622,12 @@
 
           setupEquipmentAndResources(character);
           loadCharacterInventory(character.id);
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem('vtt_active_pin', pin);
-          }
+          safeStorageSetItem('vtt_active_pin', pin);
 
           // Persist the adopted credential set, then fan it out so sibling tabs
           // (other player windows, projector, DM workstation) inherit the session.
           const authData: AuthPayload = {
-            roomCode:
-              (typeof localStorage !== 'undefined'
-                ? localStorage.getItem('vtt_campaign_name')
-                : null) || 'Active Campaign',
+            roomCode: safeStorageGetItem('vtt_campaign_name') || 'Active Campaign',
             token: pin,
             playerId: match.id,
           };

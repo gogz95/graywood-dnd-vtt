@@ -16,10 +16,56 @@ import type { ViewportProvider } from '$lib/types/viewport';
 import { sendWsEvent } from '../../stores/websocketStore';
 import { tokenStore } from '$lib/stores/tokenStore.svelte';
 import { mapStore } from '$lib/stores/mapStore.svelte';
+import { apiFetch } from '$lib/network/backendHealth';
+import {
+  safeStorageGetItem,
+  safeStorageRemoveItem,
+  safeStorageSetItem
+} from '$lib/utils/safeStorage';
 
 const STORAGE_KEY = 'vtt_enabled_plugins';
 const PRESET_STORAGE_KEY = 'vtt_addon_preset';
+export const ADDON_STORAGE_PREFIX = 'vtt_addon:';
+const VALID_ADDON_ID_RE = /^[a-zA-Z0-9._-]+$/;
 const EMPTY_PASSES: ReadonlyArray<CanvasRenderPass> = Object.freeze([]);
+
+export function resolveAddonStorageKey(pluginId: string, key: string): string | null {
+  if (typeof pluginId !== 'string' || typeof key !== 'string') return null;
+  const trimmedId = pluginId.trim();
+  const trimmedKey = key.trim();
+  if (!trimmedId || !trimmedKey) return null;
+  if (!VALID_ADDON_ID_RE.test(trimmedId) || trimmedId.includes('..')) return null;
+  if (trimmedKey.includes('..') || trimmedKey.includes('\0')) return null;
+
+  const expectedPrefix = `${ADDON_STORAGE_PREFIX}${trimmedId}:`;
+  const fullKey = `${expectedPrefix}${trimmedKey}`;
+  return fullKey.startsWith(expectedPrefix) ? fullKey : null;
+}
+
+function parsePersistedAddonIds(raw: string | null): Set<string> | null {
+  if (raw === null) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    const items = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as { items?: unknown }).items)
+        ? (parsed as { items: unknown[] }).items
+        : null;
+    if (!items) return null;
+    const valid = new Set<string>();
+    for (const entry of items) {
+      if (typeof entry === 'string') {
+        const trimmed = entry.trim();
+        if (trimmed && VALID_ADDON_ID_RE.test(trimmed) && !trimmed.includes('..')) {
+          valid.add(trimmed);
+        }
+      }
+    }
+    return valid;
+  } catch {
+    return null;
+  }
+}
 
 function detectInitialBarebonesMode(): boolean {
   if (typeof window !== 'undefined') {
@@ -28,14 +74,7 @@ function detectInitialBarebonesMode(): boolean {
     if (modeParam === 'barebones') return true;
     if (modeParam === 'full') return false;
   }
-  if (typeof localStorage !== 'undefined') {
-    try {
-      return localStorage.getItem(PRESET_STORAGE_KEY) === 'barebones';
-    } catch {
-      return false;
-    }
-  }
-  return false;
+  return safeStorageGetItem(PRESET_STORAGE_KEY) === 'barebones';
 }
 
 export interface ActiveSlotBinding {
@@ -52,6 +91,8 @@ export class PluginRegistry {
   viewportProviders = $state<Map<string, ViewportProvider>>(new Map());
   isBarebonesMode = $state<boolean>(detectInitialBarebonesMode());
   activeModalId = $state<string | null>(null);
+  addonErrors = $state<Map<string, string>>(new Map());
+  pendingIds = $state<Set<string>>(new Set());
 
   activePluginCount = $derived(this.enabledIds.size);
 
@@ -68,7 +109,8 @@ export class PluginRegistry {
         enabled: this.enabledIds.has(id),
         loaded: Boolean(loaded),
         defaultEnabled: m.defaultEnabled,
-        slotCount: loaded?.slots.length ?? 0
+        slotCount: loaded?.slots.length ?? 0,
+        error: this.addonErrors.get(id)
       });
     }
     for (const [id, p] of this.registeredPlugins) {
@@ -81,7 +123,8 @@ export class PluginRegistry {
           enabled: this.enabledIds.has(id),
           loaded: true,
           defaultEnabled: p.enabledByDefault ?? false,
-          slotCount: p.slots.length
+          slotCount: p.slots.length,
+          error: this.addonErrors.get(id)
         });
       }
     }
@@ -94,6 +137,11 @@ export class PluginRegistry {
   private canvasPasses = new Map<CanvasPassStage, Array<CanvasRenderPass & { pluginId: string }>>();
   private commandsMap = $state<Map<string, AddonCommand & { pluginId: string }>>(new Map());
   private disposers = new Map<string, Set<() => void>>();
+  private lifecycleVersion = new Map<string, number>();
+  private inflightLoads = new Map<string, Promise<VttPlugin | null>>();
+  private initializingIds = new Set<string>();
+  private bootPromises = new Set<Promise<unknown>>();
+  private skipAutoEnableDuringLazyRegister = false;
 
   get commands(): AddonCommand[] {
     return Array.from(this.commandsMap.values());
@@ -101,7 +149,7 @@ export class PluginRegistry {
 
   constructor() {
     this.loadPersistedState();
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('vtt:plugin-event', (ev: any) => {
         const detail = ev.detail;
         if (detail && detail.event) {
@@ -111,31 +159,80 @@ export class PluginRegistry {
     }
   }
 
+  isPending(id: string): boolean {
+    return this.pendingIds.has(id);
+  }
+
+  getAddonError(id: string): string | undefined {
+    return this.addonErrors.get(id);
+  }
+
+  clearAddonError(id: string): void {
+    if (!this.addonErrors.has(id)) return;
+    const next = new Map(this.addonErrors);
+    next.delete(id);
+    this.addonErrors = next;
+  }
+
+  private setPending(id: string, pending: boolean): void {
+    const has = this.pendingIds.has(id);
+    if (has === pending) return;
+    const next = new Set(this.pendingIds);
+    if (pending) next.add(id);
+    else next.delete(id);
+    this.pendingIds = next;
+  }
+
+  private bumpLifecycleVersion(id: string): number {
+    const next = (this.lifecycleVersion.get(id) ?? 0) + 1;
+    this.lifecycleVersion.set(id, next);
+    return next;
+  }
+
+  private trackBootPromise(promise: Promise<unknown>): void {
+    const tracked = promise.catch(() => {}).finally(() => {
+      this.bootPromises.delete(tracked);
+    });
+    this.bootPromises.add(tracked);
+  }
+
+  async whenReady(): Promise<void> {
+    while (this.bootPromises.size > 0) {
+      await Promise.allSettled(Array.from(this.bootPromises));
+    }
+  }
+
+  reportAddonError(pluginId: string, phase: string, err: unknown): void {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[pluginHost] Addon "${pluginId}" failed during ${phase}; auto-disabling addon:`, err);
+    const nextErrors = new Map(this.addonErrors);
+    nextErrors.set(pluginId, msg);
+    this.addonErrors = nextErrors;
+    this.disable(pluginId);
+  }
+
+  reloadPersistedState(): void {
+    this.loadPersistedState();
+  }
+
   private loadPersistedState(): void {
     if (this.isBarebonesMode) {
       this.persistedIds = new Set();
       this.enabledIds = new Set();
       return;
     }
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw !== null) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          this.persistedIds = new Set(parsed);
-          this.enabledIds = new Set(parsed);
-        }
-      }
-    } catch {
-      this.persistedIds = null;
-    }
+    const raw = safeStorageGetItem(STORAGE_KEY);
+    const parsed = parsePersistedAddonIds(raw);
+    this.persistedIds = parsed;
+    this.enabledIds = new Set();
   }
 
   private savePersistedState(): void {
-    if (typeof localStorage === 'undefined') return;
+    const knownEnabled = Array.from(this.enabledIds).filter((id) =>
+      this.registeredPlugins.has(id)
+    );
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(Array.from(this.enabledIds)));
+      safeStorageSetItem(STORAGE_KEY, JSON.stringify(knownEnabled));
     } catch {
       // Ignore storage errors
     }
@@ -239,13 +336,21 @@ export class PluginRegistry {
     return this.isEnabled(pluginId) || this.registeredPlugins.has(pluginId);
   }
 
-  private trackDisposer(pluginId: string, fn: () => void): void {
+  private trackDisposer(pluginId: string, fn: () => void): () => void {
     let set = this.disposers.get(pluginId);
     if (!set) {
       set = new Set();
       this.disposers.set(pluginId, set);
     }
-    set.add(fn);
+    let disposed = false;
+    const wrapped = () => {
+      if (disposed) return;
+      disposed = true;
+      set?.delete(wrapped);
+      fn();
+    };
+    set.add(wrapped);
+    return wrapped;
   }
 
   private runDisposers(pluginId: string): void {
@@ -263,32 +368,30 @@ export class PluginRegistry {
   }
 
   createStorage(pluginId: string): AddonStorage {
-    const prefix = `vtt_addon:${pluginId}:`;
     return {
       get: <T = unknown>(key: string): T | null => {
-        if (typeof localStorage === 'undefined') return null;
+        const fullKey = resolveAddonStorageKey(pluginId, key);
+        if (!fullKey) return null;
         try {
-          const raw = localStorage.getItem(`${prefix}${key}`);
+          const raw = safeStorageGetItem(fullKey);
           return raw === null ? null : (JSON.parse(raw) as T);
         } catch {
           return null;
         }
       },
       set: <T = unknown>(key: string, value: T): void => {
-        if (typeof localStorage === 'undefined') return;
+        const fullKey = resolveAddonStorageKey(pluginId, key);
+        if (!fullKey) return;
         try {
-          localStorage.setItem(`${prefix}${key}`, JSON.stringify(value));
+          safeStorageSetItem(fullKey, JSON.stringify(value));
         } catch {
-          // ignore storage quota errors
+          // ignore serialization/quota errors
         }
       },
       delete: (key: string): void => {
-        if (typeof localStorage === 'undefined') return;
-        try {
-          localStorage.removeItem(`${prefix}${key}`);
-        } catch {
-          // ignore
-        }
+        const fullKey = resolveAddonStorageKey(pluginId, key);
+        if (!fullKey) return;
+        safeStorageRemoveItem(fullKey);
       }
     };
   }
@@ -296,7 +399,19 @@ export class PluginRegistry {
   registerCanvasPass(pluginId: string, pass: CanvasRenderPass): () => void {
     const existing = this.canvasPasses.get(pass.stage) ?? [];
     const filtered = existing.filter((p) => !(p.pluginId === pluginId && p.id === pass.id));
-    const next = [...filtered, { ...pass, pluginId }].sort(
+    const safePass: CanvasRenderPass & { pluginId: string } = {
+      ...pass,
+      pluginId,
+      render: (frameState) => {
+        if (!this.enabledIds.has(pluginId)) return;
+        try {
+          pass.render(frameState);
+        } catch (err) {
+          this.reportAddonError(pluginId, `canvas_pass:${pass.id}`, err);
+        }
+      }
+    };
+    const next = [...filtered, safePass].sort(
       (a, b) => (a.priority ?? 100) - (b.priority ?? 100)
     );
     this.canvasPasses.set(pass.stage, next);
@@ -311,8 +426,7 @@ export class PluginRegistry {
         this.canvasPasses.set(pass.stage, remaining);
       }
     };
-    this.trackDisposer(pluginId, dispose);
-    return dispose;
+    return this.trackDisposer(pluginId, dispose);
   }
 
   getCanvasPasses(stage: CanvasPassStage): ReadonlyArray<CanvasRenderPass> {
@@ -322,35 +436,30 @@ export class PluginRegistry {
   setPreset(preset: AddonPreset): void {
     const barebones = preset === 'barebones';
     this.isBarebonesMode = barebones;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem(PRESET_STORAGE_KEY, preset);
-      } catch {
-        // ignore
-      }
-    }
+    safeStorageSetItem(PRESET_STORAGE_KEY, preset);
+
     if (barebones) {
+      for (const id of this.manifests.keys()) this.bumpLifecycleVersion(id);
+      for (const id of this.registeredPlugins.keys()) this.bumpLifecycleVersion(id);
+      for (const id of this.inflightLoads.keys()) this.bumpLifecycleVersion(id);
       for (const id of Array.from(this.enabledIds)) {
-        this.disable(id);
+        this.disable(id, { persist: false });
       }
+      this.activeModalId = null;
     } else {
-      // Restore defaults or previously persisted enabled plugins
-      let savedIds: Set<string> | null = null;
-      if (typeof localStorage !== 'undefined') {
-        try {
-          const raw = localStorage.getItem(STORAGE_KEY);
-          if (raw) {
-            const parsed = JSON.parse(raw);
-            if (Array.isArray(parsed)) savedIds = new Set(parsed);
-          }
-        } catch {
-          savedIds = null;
+      const savedIds = parsePersistedAddonIds(safeStorageGetItem(STORAGE_KEY));
+      const useSaved = savedIds !== null && savedIds.size > 0;
+      for (const [id, plugin] of this.registeredPlugins) {
+        const shouldEnable = useSaved ? savedIds.has(id) : (plugin.enabledByDefault ?? false);
+        if (shouldEnable && !this.enabledIds.has(id)) {
+          void this.enable(id, { persist: false });
         }
       }
-      for (const [id, plugin] of this.registeredPlugins) {
-        const shouldEnable = savedIds ? savedIds.has(id) : (plugin.enabledByDefault ?? false);
+      for (const [id, manifest] of this.manifests) {
+        if (this.registeredPlugins.has(id)) continue;
+        const shouldEnable = useSaved ? savedIds.has(id) : manifest.defaultEnabled;
         if (shouldEnable && !this.enabledIds.has(id)) {
-          void this.enable(id);
+          this.trackBootPromise(this.loadAndEnable(id, { persist: false }));
         }
       }
     }
@@ -358,7 +467,17 @@ export class PluginRegistry {
 
   registerCommand(pluginId: string, cmd: AddonCommand): () => void {
     const next = new Map(this.commandsMap);
-    next.set(cmd.id, { ...cmd, pluginId });
+    next.set(cmd.id, {
+      ...cmd,
+      pluginId,
+      action: () => {
+        try {
+          cmd.action();
+        } catch (err) {
+          this.reportAddonError(pluginId, `command:${cmd.id}`, err);
+        }
+      }
+    });
     this.commandsMap = next;
 
     const dispose = () => {
@@ -367,8 +486,7 @@ export class PluginRegistry {
       trimmed.delete(cmd.id);
       this.commandsMap = trimmed;
     };
-    this.trackDisposer(pluginId, dispose);
-    return dispose;
+    return this.trackDisposer(pluginId, dispose);
   }
 
   openModal(id: string): void {
@@ -380,9 +498,13 @@ export class PluginRegistry {
   }
 
   async toggle(id: string): Promise<void> {
-    if (this.enabledIds.has(id)) {
+    if (this.enabledIds.has(id) || this.initializingIds.has(id) || this.inflightLoads.has(id)) {
       this.disable(id);
     } else {
+      if (this.isBarebonesMode) {
+        this.isBarebonesMode = false;
+        safeStorageSetItem(PRESET_STORAGE_KEY, 'full');
+      }
       await this.loadAndEnable(id);
     }
   }
@@ -396,27 +518,75 @@ export class PluginRegistry {
   }
 
   disableAll(): void {
+    for (const id of this.inflightLoads.keys()) {
+      this.bumpLifecycleVersion(id);
+    }
     for (const id of Array.from(this.enabledIds)) {
       this.disable(id);
     }
   }
 
   registerManifest(descriptor: AddonDescriptor): void {
+    if (!descriptor || typeof descriptor.id !== 'string' || !descriptor.id.trim()) return;
     const next = new Map(this.manifests);
     next.set(descriptor.id, descriptor);
     this.manifests = next;
-  }
 
-  async loadAndEnable(id: string): Promise<void> {
-    if (!this.registeredPlugins.has(id)) {
-      const manifest = this.manifests.get(id);
-      if (!manifest) return;
-      const mod = await manifest.load();
-      if (mod?.default) {
-        this.register(mod.default);
+    if (!this.isBarebonesMode) {
+      const shouldEnable =
+        this.persistedIds !== null
+          ? this.persistedIds.has(descriptor.id)
+          : descriptor.defaultEnabled;
+      if (shouldEnable && !this.enabledIds.has(descriptor.id)) {
+        this.trackBootPromise(this.loadAndEnable(descriptor.id, { persist: false }));
       }
     }
-    await this.enable(id);
+  }
+
+  async loadAndEnable(id: string, options?: { persist?: boolean }): Promise<boolean> {
+    if (this.enabledIds.has(id)) return true;
+    if (!this.registeredPlugins.has(id) && !this.manifests.has(id)) return false;
+
+    const gen = this.bumpLifecycleVersion(id);
+    if (!this.registeredPlugins.has(id)) {
+      const manifest = this.manifests.get(id);
+      if (!manifest) return false;
+
+      let loader = this.inflightLoads.get(id);
+      if (!loader) {
+        this.setPending(id, true);
+        loader = (async () => {
+          try {
+            const mod = await manifest.load();
+            const plugin = mod?.default;
+            if (!plugin || typeof plugin.id !== 'string' || !plugin.id.trim()) {
+              throw new Error(`Addon "${id}" module did not export a valid VttPlugin.`);
+            }
+            this.skipAutoEnableDuringLazyRegister = true;
+            try {
+              this.register(plugin);
+            } finally {
+              this.skipAutoEnableDuringLazyRegister = false;
+            }
+            return plugin;
+          } catch (err) {
+            this.reportAddonError(id, 'load', err);
+            return null;
+          } finally {
+            this.inflightLoads.delete(id);
+            this.setPending(id, false);
+          }
+        })();
+        this.inflightLoads.set(id, loader);
+      }
+
+      const loaded = await loader;
+      if (!loaded || this.lifecycleVersion.get(id) !== gen || this.isBarebonesMode) {
+        return false;
+      }
+    }
+
+    return this.enable(id, options);
   }
 
   // ── Context Factory ──────────────────────────────────────────────────────
@@ -433,8 +603,7 @@ export class PluginRegistry {
       },
       on: <T = unknown>(event: string, handler: (payload: T) => void) => {
         const unsub = this.on(event, handler);
-        this.trackDisposer(pluginId, unsub);
-        return unsub;
+        return this.trackDisposer(pluginId, unsub);
       },
       emit: <T = unknown>(event: string, payload: T, broadcastLan = false) => {
         this.emit(event, payload, broadcastLan);
@@ -475,9 +644,12 @@ export class PluginRegistry {
   // ── Plugin Lifecycle ─────────────────────────────────────────────────────
 
   register(plugin: VttPlugin): void {
+    if (!plugin || typeof plugin.id !== 'string' || !plugin.id.trim()) return;
     const nextMap = new Map(this.registeredPlugins);
     nextMap.set(plugin.id, plugin);
     this.registeredPlugins = nextMap;
+
+    if (this.skipAutoEnableDuringLazyRegister) return;
 
     let shouldEnable = false;
     if (!this.isBarebonesMode) {
@@ -489,40 +661,87 @@ export class PluginRegistry {
     }
 
     if (shouldEnable && !this.enabledIds.has(plugin.id)) {
-      void this.enable(plugin.id);
+      void this.enable(plugin.id, { persist: false });
     }
   }
 
-  async enable(id: string): Promise<void> {
+  async enable(id: string, options?: { persist?: boolean }): Promise<boolean> {
     const plugin = this.registeredPlugins.get(id);
-    if (!plugin) return;
+    if (!plugin) return false;
 
-    if (!this.enabledIds.has(id)) {
-      const nextSet = new Set(this.enabledIds);
-      nextSet.add(id);
-      this.enabledIds = nextSet;
+    if (this.enabledIds.has(id) || this.initializingIds.has(id)) {
+      return this.enabledIds.has(id);
+    }
+
+    this.clearAddonError(id);
+    const gen = this.bumpLifecycleVersion(id);
+    this.initializingIds.add(id);
+    this.setPending(id, true);
+
+    const nextSet = new Set(this.enabledIds);
+    nextSet.add(id);
+    this.enabledIds = nextSet;
+    if (options?.persist !== false) {
       this.savePersistedState();
+    }
 
+    try {
       if (plugin.onInit) {
         await plugin.onInit(this.createContext(plugin.id));
       }
+    } catch (err) {
+      this.reportAddonError(id, 'onInit', err);
+      return false;
+    } finally {
+      this.initializingIds.delete(id);
+      this.setPending(id, false);
     }
+
+    if (this.lifecycleVersion.get(id) !== gen || !this.enabledIds.has(id) || this.isBarebonesMode) {
+      if (this.enabledIds.has(id)) {
+        const trimmed = new Set(this.enabledIds);
+        trimmed.delete(id);
+        this.enabledIds = trimmed;
+      }
+      this.runDisposers(id);
+      if (plugin.onDestroy) {
+        try {
+          plugin.onDestroy();
+        } catch (err) {
+          console.warn(`[pluginHost] Addon "${id}" failed during cancelled onDestroy:`, err);
+        }
+      }
+      return false;
+    }
+
+    return true;
   }
 
-  disable(id: string): void {
-    const plugin = this.registeredPlugins.get(id);
-    if (!plugin) return;
+  disable(id: string, options?: { persist?: boolean }): void {
+    this.bumpLifecycleVersion(id);
 
-    if (this.enabledIds.has(id)) {
+    const wasEnabled = this.enabledIds.has(id);
+    if (wasEnabled) {
       const nextSet = new Set(this.enabledIds);
       nextSet.delete(id);
       this.enabledIds = nextSet;
-      this.savePersistedState();
+      if (options?.persist !== false) {
+        this.savePersistedState();
+      }
+    }
 
-      this.runDisposers(id);
+    this.runDisposers(id);
 
-      if (plugin.onDestroy) {
+    if (this.activeModalId === id) {
+      this.activeModalId = null;
+    }
+
+    const plugin = this.registeredPlugins.get(id);
+    if (wasEnabled && plugin?.onDestroy) {
+      try {
         plugin.onDestroy();
+      } catch (err) {
+        console.warn(`[pluginHost] Addon "${id}" failed during onDestroy:`, err);
       }
     }
   }
@@ -558,8 +777,8 @@ export class PluginRegistry {
 
   async loadExternalPlugins(): Promise<void> {
     try {
-      const res = await fetch('/api/plugins/external');
-      if (!res.ok) return;
+      const res = await apiFetch('/api/plugins/external');
+      if (!res || !res.ok) return;
       const manifests: Array<{ id: string; scriptUrl?: string; script_url?: string }> =
         await res.json();
 

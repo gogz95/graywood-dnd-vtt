@@ -1,6 +1,15 @@
 // frontend/src/lib/canvas/viewportEngine.ts
 // Physical TV 1-Inch Scale Calculator & Viewport Zoom Engine
 
+import { safeStorageSetItem } from '../utils/safeStorage';
+import {
+  clampFinite,
+  sanitizeViewportTransform,
+  MIN_STORE_ZOOM,
+  MAX_STORE_ZOOM,
+  MAX_PAN_OFFSET,
+} from './viewportMath';
+
 /**
  * Calculates physical pixels-per-inch (PPI) from display resolution and diagonal in inches:
  * PPI = sqrt(width^2 + height^2) / diagonal
@@ -10,7 +19,14 @@ export function calculatePhysicalPpi(
   heightPx: number,
   diagonalInches: number
 ): number {
-  if (diagonalInches <= 0 || widthPx <= 0 || heightPx <= 0) {
+  if (
+    !Number.isFinite(diagonalInches) ||
+    !Number.isFinite(widthPx) ||
+    !Number.isFinite(heightPx) ||
+    diagonalInches <= 0 ||
+    widthPx <= 0 ||
+    heightPx <= 0
+  ) {
     return 96;
   }
   const diagonalPx = Math.sqrt(widthPx * widthPx + heightPx * heightPx);
@@ -26,9 +42,9 @@ export function calculateOneInchScaleZoom(
   physicalPpi: number,
   gridSize: number
 ): number {
-  if (gridSize <= 0) return 1.0;
-  const ppi = Math.max(20, Math.min(400, physicalPpi));
-  return ppi / gridSize;
+  if (!Number.isFinite(gridSize) || gridSize <= 0) return 1.0;
+  const ppi = clampFinite(physicalPpi, 20, 400, 96);
+  return clampFinite(ppi / gridSize, MIN_STORE_ZOOM, MAX_STORE_ZOOM, 1.0);
 }
 
 /**
@@ -42,21 +58,24 @@ export function lockViewportToPhysicalScale(
   physicalPpi: number,
   gridSize: number
 ): { x: number; y: number; zoom: number } {
+  const safeVp = sanitizeViewportTransform(currentVp, { x: 0, y: 0, zoom: 1 });
+  const safeWidth = clampFinite(screenWidthPx, 1, 32_768, 1920);
+  const safeHeight = clampFinite(screenHeightPx, 1, 32_768, 1080);
   const targetZoom = calculateOneInchScaleZoom(physicalPpi, gridSize);
 
   // Compute world coordinates at current screen center
-  const centerWorldX = (screenWidthPx * 0.5 - currentVp.x) / currentVp.zoom;
-  const centerWorldY = (screenHeightPx * 0.5 - currentVp.y) / currentVp.zoom;
+  const centerWorldX = (safeWidth * 0.5 - safeVp.x) / safeVp.zoom;
+  const centerWorldY = (safeHeight * 0.5 - safeVp.y) / safeVp.zoom;
 
   // New viewport offsets to keep world center aligned
-  const nextX = screenWidthPx * 0.5 - centerWorldX * targetZoom;
-  const nextY = screenHeightPx * 0.5 - centerWorldY * targetZoom;
+  const nextX = safeWidth * 0.5 - centerWorldX * targetZoom;
+  const nextY = safeHeight * 0.5 - centerWorldY * targetZoom;
 
-  return {
-    x: Math.round(nextX),
-    y: Math.round(nextY),
-    zoom: targetZoom,
-  };
+  return sanitizeViewportTransform(
+    { x: Math.round(nextX), y: Math.round(nextY), zoom: targetZoom },
+    safeVp,
+    { minZoom: MIN_STORE_ZOOM, maxZoom: MAX_STORE_ZOOM, maxOffset: MAX_PAN_OFFSET }
+  );
 }
 
 /**
@@ -71,10 +90,8 @@ export function lockToOneInchScale(
   screenWidth?: number,
   screenHeight?: number
 ): { x: number; y: number; zoom: number } {
-  const effectivePpi = Math.max(20, Math.min(400, ppi));
-  if (typeof localStorage !== 'undefined') {
-    localStorage.setItem('vtt_projector_physical_ppi', String(effectivePpi));
-  }
+  const effectivePpi = clampFinite(ppi, 20, 400, 96);
+  safeStorageSetItem('vtt_projector_physical_ppi', String(effectivePpi));
 
   // Fallback defaults for headless / test environments
   let vp: { x: number; y: number; zoom: number } = currentVp ?? { x: 0, y: 0, zoom: 1.0 };

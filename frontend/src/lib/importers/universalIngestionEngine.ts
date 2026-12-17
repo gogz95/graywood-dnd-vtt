@@ -10,6 +10,7 @@ import { mapsDb } from '../db/mapsDb';
 import { parseDeterministic } from '../services/dualEngineIngest';
 import { notifyMonstersUpdated } from '../services/ingestPipeline';
 import { saveCampaignAsset, base64ToBlob } from '../services/assetStorageService';
+import { apiFetch, isBackendInCooldown } from '../network/backendHealth';
 import type { TacticalBattlemap, WorldAtlasMap, MapWall } from '../types/maps';
 
 // ── Strict TypeScript Interfaces for UVTT / dd2vtt Payloads ──────────────────
@@ -614,7 +615,7 @@ async function processDungeonScrawlFile(file: File | Blob, fileName: string): Pr
 
 // ── Helper: Dispatch Categorized Entities to Stores & Backend ────────────────
 
-async function dispatchCategorizedEntities(
+export async function dispatchCategorizedEntities(
   entities: ReturnType<typeof parseDeterministic>,
   fileName: string,
   chunks?: SourceChunk[]
@@ -629,8 +630,9 @@ async function dispatchCategorizedEntities(
     await notifyMonstersUpdated();
 
     for (const m of entities.monsters) {
+      if (isBackendInCooldown()) break;
       try {
-        await fetch('/api/campaign/monsters', {
+        const res = await apiFetch('/api/campaign/monsters', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -647,6 +649,7 @@ async function dispatchCategorizedEntities(
             source: m.sourceBook || fileName,
           }),
         });
+        if (!res && isBackendInCooldown()) break;
       } catch (_) {}
     }
   }
@@ -657,8 +660,9 @@ async function dispatchCategorizedEntities(
     count += entities.spells.length;
 
     for (const s of entities.spells) {
+      if (isBackendInCooldown()) break;
       try {
-        await fetch('/api/compendium/spells', {
+        const res = await apiFetch('/api/compendium/spells', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -674,6 +678,7 @@ async function dispatchCategorizedEntities(
             source: s.sourceBook || fileName,
           }),
         });
+        if (!res && isBackendInCooldown()) break;
       } catch (_) {}
     }
   }
@@ -684,8 +689,9 @@ async function dispatchCategorizedEntities(
     count += entities.items.length;
 
     for (const item of entities.items) {
+      if (isBackendInCooldown()) break;
       try {
-        await fetch('/api/compendium/items', {
+        const res = await apiFetch('/api/compendium/items', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -699,14 +705,15 @@ async function dispatchCategorizedEntities(
             source: item.sourceBook || fileName,
           }),
         });
+        if (!res && isBackendInCooldown()) break;
       } catch (_) {}
     }
   }
 
   // 4. Lore Chunks -> SQLite FTS5 backend
-  if (chunks && chunks.length > 0) {
+  if (chunks && chunks.length > 0 && !isBackendInCooldown()) {
     try {
-      await fetch('/api/lore/ingest', {
+      await apiFetch('/api/lore/ingest', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

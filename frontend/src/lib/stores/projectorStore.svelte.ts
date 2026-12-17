@@ -6,6 +6,14 @@
 import { curtainStore } from './curtainStore.svelte';
 import { sendWsEvent } from '../../stores/websocketStore';
 import { canvasStore } from '../../stores/canvasStore.svelte';
+import { apiFetch } from '../network/backendHealth';
+import {
+  readVersionedStorage,
+  safeStorageGetItem,
+  safeStorageSetItem,
+  writeVersionedStorage,
+} from '../utils/safeStorage';
+import { clampFinite } from '../canvas/viewportMath';
 
 function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
@@ -68,6 +76,8 @@ export interface ProjectorSyncMessage {
 
 const STORAGE_KEY = 'vtt_projector_state';
 const CHANNEL_NAME = 'vtt_projector_stream';
+const PROJECTOR_STATE_SCHEMA_VERSION = 1;
+const VALID_CAST_SOURCES = new Set<ProjectorCastSource>(['battlemap', 'atlas', 'blackout', 'handout']);
 
 class ProjectorStore {
   castSource = $state<ProjectorCastSource>('battlemap');
@@ -80,9 +90,7 @@ class ProjectorStore {
     showNames: true,
   });
   physicalPpi = $state<number>(
-    typeof localStorage !== 'undefined'
-      ? Number(localStorage.getItem('vtt_projector_physical_ppi')) || 96
-      : 96
+    clampFinite(Number(safeStorageGetItem('vtt_projector_physical_ppi')), 20, 400, 96)
   );
 
   // ── Global Privacy Curtain (F9 / Ctrl+B) ────────────────────────────────
@@ -92,9 +100,7 @@ class ProjectorStore {
 
   // ── Camera Mirror Lock (true = projector follows DM viewport) ───────────
   isCameraLocked = $state<boolean>(
-    typeof localStorage !== 'undefined'
-      ? localStorage.getItem('vtt_projector_camera_locked') !== 'false'
-      : true
+    safeStorageGetItem('vtt_projector_camera_locked') !== 'false'
   );
 
   private channel: BroadcastChannel | null = null;
@@ -114,43 +120,62 @@ class ProjectorStore {
   }
 
   private loadState(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw);
-        if (saved.castSource) this.castSource = saved.castSource;
-        if (saved.previousSource) this.previousSource = saved.previousSource;
-        if (saved.activeMapId !== undefined) this.activeMapId = saved.activeMapId;
-        if (saved.activeHandout !== undefined) this.activeHandout = saved.activeHandout;
-        if (saved.playerSettings) {
-          this.playerSettings = {
-            ...this.playerSettings,
-            ...saved.playerSettings,
-          };
-        }
-      }
-    } catch {
-      // ignore
-    }
+    const defaultState = {
+      castSource: 'battlemap' as ProjectorCastSource,
+      previousSource: 'battlemap' as ProjectorCastSource,
+      activeMapId: null as string | null,
+      activeHandout: null as ProjectorHandoutPayload | null,
+      playerSettings: {
+        showGrid: true,
+        showHealthBars: false,
+        showNames: true,
+      },
+    };
+    const { value } = readVersionedStorage(STORAGE_KEY, {
+      schemaVersion: PROJECTOR_STATE_SCHEMA_VERSION,
+      fallback: () => defaultState,
+      parse: (raw) => {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+        const r = raw as Record<string, unknown>;
+        const ps =
+          r.playerSettings && typeof r.playerSettings === 'object' && !Array.isArray(r.playerSettings)
+            ? (r.playerSettings as Record<string, unknown>)
+            : {};
+        return {
+          castSource: VALID_CAST_SOURCES.has(r.castSource as ProjectorCastSource)
+            ? (r.castSource as ProjectorCastSource)
+            : 'battlemap',
+          previousSource: VALID_CAST_SOURCES.has(r.previousSource as ProjectorCastSource)
+            ? (r.previousSource as ProjectorCastSource)
+            : 'battlemap',
+          activeMapId: typeof r.activeMapId === 'string' ? r.activeMapId : null,
+          activeHandout:
+            r.activeHandout && typeof r.activeHandout === 'object' && !Array.isArray(r.activeHandout)
+              ? (r.activeHandout as ProjectorHandoutPayload)
+              : null,
+          playerSettings: {
+            showGrid: typeof ps.showGrid === 'boolean' ? ps.showGrid : true,
+            showHealthBars: typeof ps.showHealthBars === 'boolean' ? ps.showHealthBars : false,
+            showNames: typeof ps.showNames === 'boolean' ? ps.showNames : true,
+          },
+        };
+      },
+    });
+    this.castSource = value.castSource;
+    this.previousSource = value.previousSource;
+    this.activeMapId = value.activeMapId;
+    this.activeHandout = value.activeHandout;
+    this.playerSettings = value.playerSettings;
   }
 
   private saveState(): void {
-    if (typeof localStorage === 'undefined') return;
-    try {
-      localStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          castSource: this.castSource,
-          previousSource: this.previousSource,
-          activeMapId: this.activeMapId,
-          activeHandout: this.activeHandout,
-          playerSettings: this.playerSettings,
-        })
-      );
-    } catch {
-      // ignore
-    }
+    writeVersionedStorage(STORAGE_KEY, PROJECTOR_STATE_SCHEMA_VERSION, {
+      castSource: this.castSource,
+      previousSource: this.previousSource,
+      activeMapId: this.activeMapId,
+      activeHandout: this.activeHandout,
+      playerSettings: { ...this.playerSettings },
+    });
   }
 
   private initChannel(): void {
@@ -240,12 +265,9 @@ class ProjectorStore {
   }
 
   setPhysicalPpi(ppi: number): void {
-    this.physicalPpi = ppi;
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem('vtt_projector_physical_ppi', String(ppi));
-      } catch {}
-    }
+    const safePpi = clampFinite(ppi, 20, 400, 96);
+    this.physicalPpi = safePpi;
+    safeStorageSetItem('vtt_projector_physical_ppi', String(safePpi));
   }
 
   updateSettings(partial: Partial<ProjectorPlayerSettings>): void {
@@ -278,12 +300,10 @@ class ProjectorStore {
     emitTauriEvent('PROJECTOR_CURTAIN_TOGGLE', { isCurtained: next, splash_image_url: image });
 
     // REST fallback so network clients still converge if the socket is down
-    void fetch('/api/scene/curtain', {
+    void apiFetch('/api/scene/curtain', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ active: next, splash_image_url: image }),
-    }).catch(() => {
-      /* offline fallback — BC + WS already applied locally */
     });
   }
 
@@ -365,13 +385,7 @@ class ProjectorStore {
   }
 
   private persistCameraLock(): void {
-    if (typeof localStorage !== 'undefined') {
-      try {
-        localStorage.setItem('vtt_projector_camera_locked', String(this.isCameraLocked));
-      } catch {
-        // storage quota
-      }
-    }
+    safeStorageSetItem('vtt_projector_camera_locked', String(this.isCameraLocked));
   }
 
   private buildMessage(

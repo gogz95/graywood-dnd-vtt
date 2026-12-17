@@ -1,6 +1,7 @@
 import { mount, unmount } from 'svelte';
 import type { PluginContext, VttPlugin } from '$lib/types/plugin';
 import DualChatPanel from '$lib/components/ai/DualChatPanel.svelte';
+import AiCopilotFloatingHost from './AiCopilotFloatingHost.svelte';
 import {
   ollamaBridge,
   buildTacticalSystemPrompt,
@@ -24,6 +25,21 @@ export const aiCopilotPlugin: VttPlugin = {
         const app = mount(DualChatPanel, {
           target: container,
           props: { initialMode: 'dual' } as Record<string, unknown>
+        });
+        return {
+          destroy: () => {
+            unmount(app);
+          }
+        };
+      }
+    },
+    {
+      slot: 'modal',
+      title: 'AI Copilot & Archivist Floating Panels',
+      icon: '🤖',
+      mount(container: HTMLElement) {
+        const app = mount(AiCopilotFloatingHost, {
+          target: container
         });
         return {
           destroy: () => {

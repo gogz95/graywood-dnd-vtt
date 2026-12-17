@@ -12,15 +12,25 @@
     velocity: number;
   }
 
+  interface InitialDiceRoll {
+    formula: string;
+    result: number;
+    seed?: number;
+    vectors?: TrajectoryVector[];
+    roller?: string;
+  }
+
   interface Props {
     theme?: DiceTheme;
     enabled?: boolean;
+    initialRoll?: InitialDiceRoll | null;
     onRollComplete?: (roll: { expression: string; total: number }) => void;
   }
 
   let {
     theme = 'gemstone',
     enabled = true,
+    initialRoll = null,
     onRollComplete,
   }: Props = $props();
 
@@ -612,11 +622,23 @@
     animFrameId = requestAnimationFrame(frame);
 
     // 1. Listen via WebSocket Store
+    let playedFromStore = false;
     unsubscribeWs = latestDiceRollStore.subscribe((val) => {
       if (val) {
+        playedFromStore = true;
         roll(val.formula, val.result, val.seed, val.vectors, val.characterName || 'Player');
       }
     });
+
+    if (initialRoll && !playedFromStore) {
+      roll(
+        initialRoll.formula || '1d20',
+        initialRoll.result ?? 20,
+        initialRoll.seed,
+        initialRoll.vectors,
+        initialRoll.roller || 'Table'
+      );
+    }
 
     // 2. Listen via Window Custom Event (LAN / WsEvent)
     const onVttDiceRoll = (e: Event) => {

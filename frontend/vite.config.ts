@@ -2,6 +2,14 @@ import { defineConfig } from 'vitest/config';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import path from 'path';
 
+let lastProxyWarnAt = 0;
+function logOfflineProxyOnce(kind: string, message: string): void {
+  const now = Date.now();
+  if (now - lastProxyWarnAt < 30_000) return;
+  lastProxyWarnAt = now;
+  console.warn(`[ViteProxy] Backend on 127.0.0.1:4242 unreachable (${kind}): ${message}`);
+}
+
 export default defineConfig({
   plugins: [svelte() as any],
   test: {
@@ -75,8 +83,12 @@ export default defineConfig({
         changeOrigin: true,
         timeout: 120000,
         configure: (proxy) => {
-          proxy.on('error', (err, _req, _res) => {
-            console.warn('[ViteProxy] /api proxy error:', err.message);
+          proxy.on('error', (err, _req, res) => {
+            logOfflineProxyOnce('/api', err.message);
+            if (res && 'writeHead' in res && !res.headersSent) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'backend_offline' }));
+            }
           });
         },
       },
@@ -86,7 +98,7 @@ export default defineConfig({
         timeout: 120000,
         configure: (proxy) => {
           proxy.on('error', (err, _req, _res) => {
-            console.warn('[ViteProxy] /ws proxy error:', err.message);
+            logOfflineProxyOnce('/ws', err.message);
           });
         },
       },

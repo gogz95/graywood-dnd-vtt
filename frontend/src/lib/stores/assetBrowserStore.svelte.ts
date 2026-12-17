@@ -1,6 +1,8 @@
 // src/lib/stores/assetBrowserStore.svelte.ts
 // Asynchronous non-blocking campaign image asset store and indexer
 
+import { apiFetch } from '../network/backendHealth';
+
 export type AssetCategory = 'all' | 'map' | 'token' | 'prop' | 'handout';
 
 export interface CampaignAsset {
@@ -63,8 +65,10 @@ class AssetBrowserStore {
     this.isLoading = true;
     this.errorMessage = null;
     try {
-      const res = await fetch('/api/campaign/assets/browse');
-      if (res.ok) {
+      const res = await apiFetch('/api/campaign/assets/browse');
+      if (!res) {
+        this.errorMessage = 'Backend offline — local asset index unavailable';
+      } else if (res.ok) {
         const data = (await res.json()) as CampaignAsset[];
         this.assets = Array.isArray(data) ? data : [];
       } else {

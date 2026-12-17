@@ -3,7 +3,7 @@
   // Integrates Central Viewport Switcher, Dual Right Utility Dock (Archivist & Co-Pilot),
   // and Global Header with Scannable QR Code Player Join Portal.
 
-  import { onMount, onDestroy } from 'svelte';
+  import { onMount, type Component } from 'svelte';
   import SidebarNav, { type DmTab } from '../lib/components/navigation/SidebarNav.svelte';
 
   // Subsystem Views
@@ -11,77 +11,53 @@
   import EncounterDashboard from '../lib/components/dm/EncounterDashboard.svelte';
   import TacticalMat from '../lib/components/canvas/TacticalMat.svelte';
   import AtlasMapView from '../lib/components/map/AtlasMapView.svelte';
-  import ProjectorCastingBar from '../lib/components/navigation/ProjectorCastingBar.svelte';
-  import LoreWikiView from '../lib/components/lore/LoreWikiView.svelte';
-  import HandoutStudioView from '../lib/components/handouts/HandoutStudioView.svelte';
-  import PlayerHandoutModal from '../lib/components/handouts/PlayerHandoutModal.svelte';
   import SettingsModal from '../lib/components/settings/SettingsModal.svelte';
   import FirstRunWizardModal from '../lib/components/modals/FirstRunWizardModal.svelte';
-  import BestiaryDrawer from '../lib/components/bestiary/BestiaryDrawer.svelte';
-  import CalendarDisplayWidget from '../lib/components/navigation/CalendarDisplayWidget.svelte';
   import Header from '../lib/components/navigation/Header.svelte';
   import { uiStore } from '../lib/stores/uiStore.svelte';
-  import FullBestiaryView from '../lib/components/bestiary/FullBestiaryView.svelte';
   import MapManagerModal from '../lib/components/map/MapManagerModal.svelte';
   import ScenePickerModal from '../lib/components/navigation/ScenePickerModal.svelte';
   import ImportExportModal from '../lib/components/navigation/ImportExportModal.svelte';
-  import UnifiedHoldingsView from '../lib/components/downtime/UnifiedHoldingsView.svelte';
-  import UniversalIngestModal from '../lib/components/ingest/UniversalIngestModal.svelte';
   import { ingestPipelineStore } from '../lib/services/ingest/ingestPipelineStore.svelte';
-  import FloatingBestiaryWindow from '../lib/components/bestiary/FloatingBestiaryWindow.svelte';
   import ImageBrowserDrawer from '../lib/components/assets/ImageBrowserDrawer.svelte';
   import { assetBrowserStore } from '../lib/stores/assetBrowserStore.svelte';
-  import CompendiumBrowser from '../lib/components/compendium/CompendiumBrowser.svelte';
   import DropzoneImporter from '../lib/components/ingest/DropzoneImporter.svelte';
   import { campaignDirectoryStore } from '../lib/stores/campaignDirectoryStore.svelte';
   import type { UniversalIngestionReport } from '../lib/importers/universalIngestionEngine';
   import { importUniversalMap } from '../lib/services/mapImporter';
 
   import CommandPalette from '../lib/components/navigation/CommandPalette.svelte';
-  import ActionHotbar from '../lib/components/navigation/ActionHotbar.svelte';
   import HotkeysModal from '../lib/components/navigation/HotkeysModal.svelte';
-  import NpcGeneratorModal from '../lib/components/modals/NpcGeneratorModal.svelte';
-  import MerchantShopModal from '../lib/components/modals/MerchantShopModal.svelte';
-  import CalendarTimelineModal from '../lib/components/modals/CalendarTimelineModal.svelte';
-  import QuestTrackerModal from '../lib/components/modals/QuestTrackerModal.svelte';
-  import GeneratorHubModal from '../lib/components/generators/GeneratorHubModal.svelte';
   import { hotkeyManager } from '../lib/services/hotkeyManager';
   import { projectorStore } from '../lib/stores/projectorStore.svelte';
   import { canvasStore } from '../stores/canvasStore.svelte';
   import { pluginHost } from '../lib/services/pluginHost.svelte';
   import AddonSlotHost from '../lib/components/system/AddonSlotHost.svelte';
 
-  // Aleamos Downtime, Logistics & Crafting
-  import AlchemyWorkbench from '../lib/components/crafting/AlchemyWorkbench.svelte';
-  import GuildNoticeBoard from '../lib/components/guild/GuildNoticeBoard.svelte';
-  import BastionManagerView from '../lib/components/bastion/BastionManagerView.svelte';
-  import StrongholdDashboard from '../lib/components/stronghold/StrongholdDashboard.svelte';
   import InitiativeRibbon from '../lib/components/combat/InitiativeRibbon.svelte';
   import ChatDrawer from '../lib/components/chat/ChatDrawer.svelte';
-  import PhysicalDicePromptModal from '../lib/components/modals/PhysicalDicePromptModal.svelte';
-  import { chatStore } from '../lib/stores/chatStore.svelte';
+  import { physicalDiceService } from '../lib/services/physicalDiceService.svelte';
+  import { latestDiceRollStore } from '../stores/websocketStore';
 
   // Floating Window Shells & Panels
   import FloatingPanel from '../lib/components/ui/FloatingPanel.svelte';
-  import DualChatPanel from '../lib/components/ai/DualChatPanel.svelte';
-  import SourceExplorerDrawer from '../lib/components/sources/SourceExplorerDrawer.svelte';
   import { floatingWindowsStore } from '../lib/stores/floatingWindowsStore.svelte';
 
   import PlayerCompanionPortalModal from '../lib/components/player/PlayerCompanionPortalModal.svelte';
   import PairingModal from '../lib/components/setup/PairingModal.svelte';
   import JoinQrModal from '../lib/components/network/JoinQrModal.svelte';
-  import { getLanIp, getLanPort } from '../lib/services/networkDiscovery';
-  import Dice3DOverlay from '../lib/components/dice/Dice3DOverlay.svelte';
+  import { getLanIp } from '../lib/services/networkDiscovery';
 
 
   // Utilities
   import { initAutoSaver } from '../lib/utils/campaignPersistence';
   import { registerGlobalDropZone } from '../lib/utils/assetDrop';
+  import { safeStorageGetItem } from '../lib/utils/safeStorage';
 
   // ── State ──────────────────────────────────────────────────────────────────
   let activeTab = $state<DmTab>(pluginHost.isBarebonesMode ? 'battlemat' : 'party');
   let dmMapMode = $state<'tactical' | 'atlas'>('tactical');
-  let campaignName = $state(typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_campaign_name') || 'My 5e Campaign' : 'My 5e Campaign');
+  let campaignName = $state(safeStorageGetItem('vtt_campaign_name') || 'My 5e Campaign');
 
   // Modals & Popovers
   let isSettingsOpen = $state(false);
@@ -102,6 +78,88 @@
   let isImportExportOpen = $state(false);
   let isGeneratorHubOpen = $state(false);
   let quickIngestToast = $state<string | null>(null);
+
+  const isLoreWikiEnabled = $derived(!pluginHost.isBarebonesMode && pluginHost.isEnabled('lore-wiki'));
+  type LazyComp = Component<any>;
+  const lazyLoaded = $state<Record<string, LazyComp | undefined>>({});
+  const lazyPromises = new Map<string, Promise<LazyComp>>();
+
+  function ensureLazy(key: string, loader: () => Promise<{ default: LazyComp }>) {
+    if (lazyLoaded[key] || lazyPromises.has(key)) return;
+    const p = loader()
+      .then((m) => {
+        lazyLoaded[key] = m.default;
+        return m.default;
+      })
+      .catch((err) => {
+        lazyPromises.delete(key);
+        throw err;
+      });
+    lazyPromises.set(key, p);
+    p.catch(() => {});
+  }
+
+  let pendingDiceRoll = $state<{
+    formula: string;
+    result: number;
+    seed?: number;
+    vectors?: Array<{ x: number; y: number; angle: number; velocity: number }>;
+    roller?: string;
+  } | null>(null);
+
+  $effect(() => {
+    if (activeTab === 'lore' && isLoreWikiEnabled) {
+      ensureLazy('loreWiki', () => import('../lib/components/lore/LoreWikiView.svelte'));
+    }
+    if (activeTab === 'handouts' && isLoreWikiEnabled) {
+      ensureLazy('handoutStudio', () => import('../lib/components/handouts/HandoutStudioView.svelte'));
+    }
+    if (activeTab === 'holdings') {
+      ensureLazy('unifiedHoldings', () => import('../lib/components/downtime/UnifiedHoldingsView.svelte'));
+    }
+    if (uiStore.activeView === 'bestiary') {
+      ensureLazy('fullBestiary', () => import('../lib/components/bestiary/FullBestiaryView.svelte'));
+    }
+    if (uiStore.activeView === 'compendium' || isCompendiumTrayOpen) {
+      ensureLazy('compendiumBrowser', () => import('../lib/components/compendium/CompendiumBrowser.svelte'));
+    }
+    if (!pluginHost.isBarebonesMode) {
+      ensureLazy('actionHotbar', () => import('../lib/components/navigation/ActionHotbar.svelte'));
+      if (isBestiaryOpen) {
+        ensureLazy('bestiaryDrawer', () => import('../lib/components/bestiary/BestiaryDrawer.svelte'));
+      }
+      if (floatingWindowsStore.windows.bestiary.isOpen) {
+        ensureLazy('floatingBestiary', () => import('../lib/components/bestiary/FloatingBestiaryWindow.svelte'));
+      }
+      if (floatingWindowsStore.windows.sources.isOpen) {
+        ensureLazy('sourceExplorer', () => import('../lib/components/sources/SourceExplorerDrawer.svelte'));
+      }
+      if (ingestPipelineStore.isModalOpen) {
+        ensureLazy('universalIngest', () => import('../lib/components/ingest/UniversalIngestModal.svelte'));
+      }
+      if (isCalendarModalOpen) {
+        ensureLazy('calendarModal', () => import('../lib/components/modals/CalendarTimelineModal.svelte'));
+      }
+      if (physicalDiceService.currentPrompt) {
+        ensureLazy('physicalDicePrompt', () => import('../lib/components/modals/PhysicalDicePromptModal.svelte'));
+      }
+      if ($latestDiceRollStore || pendingDiceRoll !== null) {
+        ensureLazy('dice3DOverlay', () => import('../lib/components/dice/Dice3DOverlay.svelte'));
+      }
+      if (isNpcGeneratorOpen) {
+        ensureLazy('npcGenerator', () => import('../lib/components/modals/NpcGeneratorModal.svelte'));
+      }
+      if (isMerchantShopOpen) {
+        ensureLazy('merchantShop', () => import('../lib/components/modals/MerchantShopModal.svelte'));
+      }
+      if (isQuestTrackerOpen) {
+        ensureLazy('questTracker', () => import('../lib/components/modals/QuestTrackerModal.svelte'));
+      }
+      if (isGeneratorHubOpen) {
+        ensureLazy('generatorHub', () => import('../lib/components/generators/GeneratorHubModal.svelte'));
+      }
+    }
+  });
 
   async function handleQuickIngestComplete(report: UniversalIngestionReport) {
     await campaignDirectoryStore.refreshAssets();
@@ -349,10 +407,26 @@
       }
     });
 
+    const handlePreMountDiceRoll = (e: Event) => {
+      if (pluginHost.isBarebonesMode || lazyLoaded.dice3DOverlay) return;
+      const detail = (e as CustomEvent).detail;
+      if (detail) {
+        pendingDiceRoll = {
+          formula: detail.formula || '1d20',
+          result: detail.result ?? 20,
+          seed: detail.seed,
+          vectors: detail.vectors,
+          roller: detail.character_name || detail.character_id || 'Table'
+        };
+      }
+    };
+    window.addEventListener('vtt:dice-roll', handlePreMountDiceRoll);
+
     return () => {
       stopAutoSaver?.();
       dropCleanup?.();
       unbindHotkeys();
+      window.removeEventListener('vtt:dice-roll', handlePreMountDiceRoll);
       window.removeEventListener('vtt:switch-tab', handleSwitchTab);
       window.removeEventListener('vtt:open-ingest-modal', handleOpenIngest);
       window.removeEventListener('vtt:open-import-export', handleOpenImportExport);
@@ -397,14 +471,20 @@
 
       <div class="flex-1 relative overflow-hidden">
         <!-- 🐉 Full-Page Bestiary View (Elevated Full-Site Tab) -->
-        <div class="absolute inset-0 z-10 {uiStore.activeView === 'bestiary' ? '' : 'hidden'}">
-          <FullBestiaryView />
-        </div>
+        {#if uiStore.activeView === 'bestiary' && lazyLoaded.fullBestiary}
+          {@const FullBestiary = lazyLoaded.fullBestiary}
+          <div class="absolute inset-0 z-10">
+            <FullBestiary />
+          </div>
+        {/if}
 
         <!-- 📚 Full-Page Compendium Browser (Spells, Items, Monsters) -->
-        <div class="absolute inset-0 z-10 {uiStore.activeView === 'compendium' ? '' : 'hidden'}">
-          <CompendiumBrowser />
-        </div>
+        {#if uiStore.activeView === 'compendium' && lazyLoaded.compendiumBrowser}
+          {@const CompendiumPage = lazyLoaded.compendiumBrowser}
+          <div class="absolute inset-0 z-10">
+            <CompendiumPage />
+          </div>
+        {/if}
 
         <!-- 👥 Party Roster with nested Economy/Stash -->
         <div class="absolute inset-0 {uiStore.activeView !== 'bestiary' && uiStore.activeView !== 'compendium' && activeTab === 'party' ? '' : 'hidden'}">
@@ -426,45 +506,61 @@
         </div>
 
         <!-- 🏰 Unified Holdings & Downtime (Strongholds, Guild, Crafting) -->
-        <div class="absolute inset-0 {uiStore.activeView !== 'bestiary' && activeTab === 'holdings' ? '' : 'hidden'}">
-          <UnifiedHoldingsView />
-        </div>
+        {#if uiStore.activeView !== 'bestiary' && activeTab === 'holdings' && lazyLoaded.unifiedHoldings}
+          {@const UnifiedHoldings = lazyLoaded.unifiedHoldings}
+          <div class="absolute inset-0">
+            <UnifiedHoldings />
+          </div>
+        {/if}
 
         <!-- 📚 Lore Wiki & Relational Graph -->
         <div class="absolute inset-0 {activeTab === 'lore' ? '' : 'hidden'}">
-          <LoreWikiView />
+          {#if isLoreWikiEnabled}
+            {#if lazyLoaded.loreWiki}
+              {@const LoreWiki = lazyLoaded.loreWiki}
+              <LoreWiki />
+            {/if}
+          {:else if activeTab === 'lore'}
+            <div class="h-full flex items-center justify-center text-xs text-slate-400">
+              Lore Wiki &amp; Handouts addon is disabled. Enable it in Settings &rarr; Addons.
+            </div>
+          {/if}
         </div>
 
         <!-- 📜 Handout Studio -->
         <div class="absolute inset-0 {activeTab === 'handouts' ? '' : 'hidden'}">
-          <HandoutStudioView />
+          {#if isLoreWikiEnabled}
+            {#if lazyLoaded.handoutStudio}
+              {@const HandoutStudio = lazyLoaded.handoutStudio}
+              <HandoutStudio />
+            {/if}
+          {:else if activeTab === 'handouts'}
+            <div class="h-full flex items-center justify-center text-xs text-slate-400">
+              Lore Wiki &amp; Handouts addon is disabled. Enable it in Settings &rarr; Addons.
+            </div>
+          {/if}
         </div>
       </div>
     </main>
 
   </div>
 
-  {#if !pluginHost.isBarebonesMode}
+  {#if !pluginHost.isBarebonesMode && lazyLoaded.bestiaryDrawer}
+    {@const BestiaryDrawerComp = lazyLoaded.bestiaryDrawer}
     <!-- Global Non-Blocking Floating Panels, Modals, and Overlays -->
-    <BestiaryDrawer bind:isOpen={isBestiaryOpen} />
+    <BestiaryDrawerComp bind:isOpen={isBestiaryOpen} />
   {/if}
   <SettingsModal bind:isOpen={uiStore.isSettingsOpen} />
   <PlayerCompanionPortalModal bind:isOpen={isPlayerPortalOpen} />
   <PairingModal bind:isOpen={isPairingModalOpen} />
   <JoinQrModal bind:isOpen={isPairingModalOpen} />
-  <PlayerHandoutModal />
 
   {#if !pluginHost.isBarebonesMode}
     <FloatingPanel id="sources" title="Local Source Engine & Rulebook Explorer" icon="📚">
-      <SourceExplorerDrawer />
-    </FloatingPanel>
-
-    <FloatingPanel id="copilot" title="AI DM Co-Pilot Terminal" icon="🤖">
-      <DualChatPanel initialMode="copilot" />
-    </FloatingPanel>
-
-    <FloatingPanel id="archivist" title="Rules Archivist (SRD & Lore RAG)" icon="📖">
-      <DualChatPanel initialMode="archivist" />
+      {#if lazyLoaded.sourceExplorer}
+        {@const SourceExplorer = lazyLoaded.sourceExplorer}
+        <SourceExplorer />
+      {/if}
     </FloatingPanel>
   {/if}
 
@@ -473,10 +569,16 @@
 
   {#if !pluginHost.isBarebonesMode}
     <!-- Persistent Macro & Quick-Action Hotbar -->
-    <ActionHotbar />
+    {#if lazyLoaded.actionHotbar}
+      {@const ActionHotbarComp = lazyLoaded.actionHotbar}
+      <ActionHotbarComp />
+    {/if}
 
     <!-- Global Physical Tabletop Dice Manual Input Modal -->
-    <PhysicalDicePromptModal />
+    {#if lazyLoaded.physicalDicePrompt}
+      {@const PhysicalDicePromptComp = lazyLoaded.physicalDicePrompt}
+      <PhysicalDicePromptComp />
+    {/if}
   {/if}
 
   <!-- Global Tactical Command Palette (Ctrl+K) -->
@@ -487,16 +589,28 @@
 
   {#if !pluginHost.isBarebonesMode}
     <!-- Procedural 5e NPC Generator & Markov Name Engine Modal (Ctrl+Shift+N) -->
-    <NpcGeneratorModal bind:isOpen={isNpcGeneratorOpen} />
+    {#if lazyLoaded.npcGenerator}
+      {@const NpcGeneratorComp = lazyLoaded.npcGenerator}
+      <NpcGeneratorComp bind:isOpen={isNpcGeneratorOpen} />
+    {/if}
 
     <!-- Procedural Merchant Marketplace & Transaction Drawer (Ctrl+Shift+M) -->
-    <MerchantShopModal bind:isOpen={isMerchantShopOpen} />
+    {#if lazyLoaded.merchantShop}
+      {@const MerchantShopComp = lazyLoaded.merchantShop}
+      <MerchantShopComp bind:isOpen={isMerchantShopOpen} />
+    {/if}
 
     <!-- Campaign Calendar & Timeline Engine Modal (Ctrl+Shift+C) -->
-    <CalendarTimelineModal bind:isOpen={isCalendarModalOpen} />
+    {#if lazyLoaded.calendarModal}
+      {@const CalendarTimelineComp = lazyLoaded.calendarModal}
+      <CalendarTimelineComp bind:isOpen={isCalendarModalOpen} />
+    {/if}
 
     <!-- Quest DAG Dependency Tracker Modal (Ctrl+Shift+Q) -->
-    <QuestTrackerModal bind:isOpen={isQuestTrackerOpen} />
+    {#if lazyLoaded.questTracker}
+      {@const QuestTrackerComp = lazyLoaded.questTracker}
+      <QuestTrackerComp bind:isOpen={isQuestTrackerOpen} />
+    {/if}
   {/if}
 
   <!-- Initial Setup Wizard Modal -->
@@ -513,13 +627,22 @@
 
   {#if !pluginHost.isBarebonesMode}
     <!-- Sandboxed Procedural Map Generator Hub Modal -->
-    <GeneratorHubModal bind:isOpen={isGeneratorHubOpen} />
+    {#if lazyLoaded.generatorHub}
+      {@const GeneratorHubComp = lazyLoaded.generatorHub}
+      <GeneratorHubComp bind:isOpen={isGeneratorHubOpen} />
+    {/if}
 
     <!-- Universal Multi-Category Asset Ingestion Pipeline Modal -->
-    <UniversalIngestModal bind:isOpen={ingestPipelineStore.isModalOpen} />
+    {#if lazyLoaded.universalIngest}
+      {@const UniversalIngestComp = lazyLoaded.universalIngest}
+      <UniversalIngestComp bind:isOpen={ingestPipelineStore.isModalOpen} />
+    {/if}
 
     <!-- Floating Detachable Bestiary HUD Window -->
-    <FloatingBestiaryWindow onDock={() => (isBestiaryOpen = true)} />
+    {#if lazyLoaded.floatingBestiary}
+      {@const FloatingBestiaryComp = lazyLoaded.floatingBestiary}
+      <FloatingBestiaryComp onDock={() => (isBestiaryOpen = true)} />
+    {/if}
   {/if}
 
   <!-- Campaign Image Browser Drawer (Maps, Tokens, Props, Handouts) -->
@@ -564,7 +687,10 @@
       </div>
 
       <div class="flex-1 min-h-0 overflow-hidden">
-        <CompendiumBrowser />
+        {#if lazyLoaded.compendiumBrowser}
+          {@const CompendiumTrayComp = lazyLoaded.compendiumBrowser}
+          <CompendiumTrayComp />
+        {/if}
       </div>
     </div>
   {/if}
@@ -637,9 +763,10 @@
   <AddonSlotHost slot="hud_dock" className="fixed bottom-4 left-16 z-30 flex items-center gap-2 pointer-events-auto" />
   <AddonSlotHost slot="modal" />
 
-  {#if !pluginHost.isBarebonesMode}
+  {#if !pluginHost.isBarebonesMode && lazyLoaded.dice3DOverlay}
+    {@const Dice3DOverlayComp = lazyLoaded.dice3DOverlay}
     <!-- 3D Physics Synchronized Dice Overlay -->
-    <Dice3DOverlay theme="gemstone" />
+    <Dice3DOverlayComp theme="gemstone" initialRoll={pendingDiceRoll} />
   {/if}
 </div>
 

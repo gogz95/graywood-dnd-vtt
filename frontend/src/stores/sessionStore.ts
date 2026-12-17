@@ -5,6 +5,11 @@ import { writable, get } from 'svelte/store';
 import type { ActiveCombatant, SavedEncounter, Encounter } from '../types/combat';
 import { sendWsEvent, dispatchLocalWhisper, type CombatTurnSync } from './websocketStore';
 import { rulesEngine } from '../lib/stores/rulesEngine.svelte';
+import {
+  safeStorageGetItem,
+  safeStorageRemoveItem,
+  safeStorageSetItem,
+} from '../lib/utils/safeStorage';
 
 export interface PartyStashItem {
   id: string;
@@ -225,13 +230,32 @@ export function calculateEncounterThreat(
 const STORAGE_STASH_KEY = 'vtt_party_stash';
 const STORAGE_ENCOUNTERS_KEY = 'vtt_encounters';
 
-function loadInitialStash(): PartyStashItem[] {
+function readSavedArray<T = any>(key: string): T[] | null {
+  const raw = safeStorageGetItem(key);
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_STASH_KEY);
-    if (raw) return JSON.parse(raw) as PartyStashItem[];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : null;
   } catch {
-    // default
+    return null;
   }
+}
+
+function readSavedEncounters(): Record<string, SavedEncounter> {
+  const raw = safeStorageGetItem(STORAGE_ENCOUNTERS_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    return parsed as Record<string, SavedEncounter>;
+  } catch {
+    return {};
+  }
+}
+
+function loadInitialStash(): PartyStashItem[] {
+  const saved = readSavedArray<PartyStashItem>(STORAGE_STASH_KEY);
+  if (saved) return saved;
   return [
     {
       id: 'stash-1',
@@ -269,11 +293,7 @@ export const collaborativeStashStore = partyStashStore;
 // Auto-persist stash updates
 partyStashStore.subscribe((items) => {
   if (typeof window !== 'undefined') {
-    try {
-      localStorage.setItem(STORAGE_STASH_KEY, JSON.stringify(items));
-    } catch {
-      // ignore
-    }
+    safeStorageSetItem(STORAGE_STASH_KEY, JSON.stringify(items));
   }
 });
 
@@ -339,13 +359,7 @@ export class SessionStoreManager {
     int?: number;
     wis?: number;
   }): ActiveCombatant {
-    let encounters: Record<string, SavedEncounter> = {};
-    try {
-      const raw = localStorage.getItem(STORAGE_ENCOUNTERS_KEY);
-      if (raw) encounters = JSON.parse(raw);
-    } catch {
-      encounters = {};
-    }
+    let encounters: Record<string, SavedEncounter> = readSavedEncounters();
 
     let targetEncId = Object.keys(encounters)[0];
     if (!targetEncId) {
@@ -387,16 +401,12 @@ export class SessionStoreManager {
       conditions: [],
     };
 
-    encounters[targetEncId].combatants = [
-      ...encounters[targetEncId].combatants,
-      newCombatant
-    ];
+    const prevCombatants = Array.isArray(encounters[targetEncId].combatants)
+      ? encounters[targetEncId].combatants
+      : [];
+    encounters[targetEncId].combatants = [...prevCombatants, newCombatant];
 
-    try {
-      localStorage.setItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
-    } catch {
-      // storage error
-    }
+    safeStorageSetItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
 
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('vtt:add-to-encounter', { detail: newCombatant }));
@@ -413,19 +423,12 @@ export class SessionStoreManager {
    * Broadcasts active combat turn order to all connected players
    */
   broadcastActiveCombat(): void {
-    let encounters: Record<string, SavedEncounter> = {};
-    try {
-      const raw = localStorage.getItem(STORAGE_ENCOUNTERS_KEY);
-      if (raw) encounters = JSON.parse(raw);
-    } catch {
-      return;
-    }
-
+    const encounters = readSavedEncounters();
     const encIds = Object.keys(encounters);
     if (encIds.length === 0) return;
 
     const enc = encounters[encIds[0]];
-    if (!enc) return;
+    if (!enc || !Array.isArray(enc.combatants)) return;
 
     const sorted = [...enc.combatants].sort((a, b) => b.initiative - a.initiative);
     const currentIndex = enc.encounter.current_turn_index % Math.max(1, sorted.length);
@@ -465,18 +468,11 @@ export class SessionStoreManager {
    * increments rounds when looping, and broadcasts updates to connected players and projectors.
    */
   nextCombatTurn(): void {
-    let encounters: Record<string, SavedEncounter> = {};
-    try {
-      const raw = localStorage.getItem(STORAGE_ENCOUNTERS_KEY);
-      if (raw) encounters = JSON.parse(raw);
-    } catch {
-      return;
-    }
-
+    const encounters = readSavedEncounters();
     const encIds = Object.keys(encounters);
     if (encIds.length === 0) return;
     const enc = encounters[encIds[0]];
-    if (!enc || enc.combatants.length === 0) return;
+    if (!enc || !Array.isArray(enc.combatants) || enc.combatants.length === 0) return;
 
     const sorted = [...enc.combatants].sort((a, b) => b.initiative - a.initiative);
     const prevIdx = enc.encounter.current_turn_index % sorted.length;
@@ -507,11 +503,7 @@ export class SessionStoreManager {
       enc.encounter.round++;
     }
 
-    try {
-      localStorage.setItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
-    } catch {
-      // ignore
-    }
+    safeStorageSetItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
 
     this.broadcastActiveCombat();
   }
@@ -520,18 +512,11 @@ export class SessionStoreManager {
    * Steps back one turn in initiative.
    */
   prevCombatTurn(): void {
-    let encounters: Record<string, SavedEncounter> = {};
-    try {
-      const raw = localStorage.getItem(STORAGE_ENCOUNTERS_KEY);
-      if (raw) encounters = JSON.parse(raw);
-    } catch {
-      return;
-    }
-
+    const encounters = readSavedEncounters();
     const encIds = Object.keys(encounters);
     if (encIds.length === 0) return;
     const enc = encounters[encIds[0]];
-    if (!enc || enc.combatants.length === 0) return;
+    if (!enc || !Array.isArray(enc.combatants) || enc.combatants.length === 0) return;
 
     if (enc.encounter.current_turn_index > 0) {
       enc.encounter.current_turn_index--;
@@ -542,11 +527,7 @@ export class SessionStoreManager {
       }
     }
 
-    try {
-      localStorage.setItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
-    } catch {
-      // ignore
-    }
+    safeStorageSetItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
 
     this.broadcastActiveCombat();
   }
@@ -589,20 +570,16 @@ export class SessionStoreManager {
     effectiveCr: string;
   } {
     // 1. Pull from active combat encounters
-    let encounters: Record<string, SavedEncounter> = {};
-    try {
-      const rawEnc = localStorage.getItem(STORAGE_ENCOUNTERS_KEY);
-      if (rawEnc) {
-        encounters = JSON.parse(rawEnc);
-        for (const encId of Object.keys(encounters)) {
+    const encounters = readSavedEncounters();
+    if (Object.keys(encounters).length > 0) {
+      for (const encId of Object.keys(encounters)) {
+        if (Array.isArray(encounters[encId]?.combatants)) {
           encounters[encId].combatants = encounters[encId].combatants.filter(
             (c: any) => c.id !== characterId && c.name.toLowerCase() !== characterName.toLowerCase()
           );
         }
-        localStorage.setItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
       }
-    } catch {
-      // ignore
+      safeStorageSetItem(STORAGE_ENCOUNTERS_KEY, JSON.stringify(encounters));
     }
 
     // 2. Deposit 1-lb indestructible wondrous item into party stash
@@ -619,16 +596,11 @@ export class SessionStoreManager {
 
     // 3. Mark character in roster storage as isOrbSealed: true
     let effectiveCr = '0.0';
-    try {
-      const rawRoster = localStorage.getItem('vtt_party_roster');
-      if (rawRoster) {
-        const roster = JSON.parse(rawRoster);
-        const updated = roster.map((m: any) => m.id === characterId ? { ...m, isOrbSealed: true } : m);
-        localStorage.setItem('vtt_party_roster', JSON.stringify(updated));
-        effectiveCr = calculatePartyEffectiveCr(updated).effectiveCr;
-      }
-    } catch {
-      // ignore
+    const roster = readSavedArray('vtt_party_roster');
+    if (roster) {
+      const updated = roster.map((m: any) => m.id === characterId ? { ...m, isOrbSealed: true } : m);
+      safeStorageSetItem('vtt_party_roster', JSON.stringify(updated));
+      effectiveCr = calculatePartyEffectiveCr(updated).effectiveCr;
     }
 
     // 4. Broadcast WebSocket event to sever /play session
@@ -668,16 +640,11 @@ export class SessionStoreManager {
 
     // 2. Mark character in roster storage as isOrbSealed: false
     let effectiveCr = '0.0';
-    try {
-      const rawRoster = localStorage.getItem('vtt_party_roster');
-      if (rawRoster) {
-        const roster = JSON.parse(rawRoster);
-        const updated = roster.map((m: any) => m.id === characterId ? { ...m, isOrbSealed: false } : m);
-        localStorage.setItem('vtt_party_roster', JSON.stringify(updated));
-        effectiveCr = calculatePartyEffectiveCr(updated).effectiveCr;
-      }
-    } catch {
-      // ignore
+    const roster = readSavedArray('vtt_party_roster');
+    if (roster) {
+      const updated = roster.map((m: any) => m.id === characterId ? { ...m, isOrbSealed: false } : m);
+      safeStorageSetItem('vtt_party_roster', JSON.stringify(updated));
+      effectiveCr = calculatePartyEffectiveCr(updated).effectiveCr;
     }
 
     // 3. Broadcast WebSocket event restoring /play session
@@ -714,24 +681,19 @@ export class SessionStoreManager {
     if (!pin || pin.length !== 4) {
       return { authenticated: false, error: 'Wrong PIN' };
     }
-    try {
-      const rawRoster = typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_party_roster') : null;
-      if (rawRoster) {
-        const roster = JSON.parse(rawRoster);
-        const match = roster.find((c: any) => String(c.pin).trim() === pin);
-        if (match) {
-          const isStowed = Boolean(match.isOrbSealed || match.isStowed || match.inReserve);
-          if (isStowed) {
-            return {
-              authenticated: false,
-              error: 'Character is currently in reserve. Contact the DM to return to active play.'
-            };
-          }
-          return { authenticated: true, character: match };
+    const roster = readSavedArray('vtt_party_roster');
+    if (roster) {
+      const match = roster.find((c: any) => c && String(c.pin).trim() === pin);
+      if (match) {
+        const isStowed = Boolean(match.isOrbSealed || match.isStowed || match.inReserve);
+        if (isStowed) {
+          return {
+            authenticated: false,
+            error: 'Character is currently in reserve. Contact the DM to return to active play.'
+          };
         }
+        return { authenticated: true, character: match };
       }
-    } catch {
-      // ignore
     }
     return { authenticated: false, error: 'Wrong PIN' };
   }
@@ -751,17 +713,10 @@ export class SessionStoreManager {
     if (inMemoryPlayerPacks.has(playerId)) {
       return inMemoryPlayerPacks.get(playerId)!;
     }
-    if (typeof localStorage !== 'undefined' && localStorage?.getItem) {
-      try {
-        const raw = localStorage.getItem(`vtt_player_inventory_${playerId}`);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          inMemoryPlayerPacks.set(playerId, parsed);
-          return parsed;
-        }
-      } catch {
-        // ignore
-      }
+    const parsed = readSavedArray(`vtt_player_inventory_${playerId}`);
+    if (parsed) {
+      inMemoryPlayerPacks.set(playerId, parsed);
+      return parsed;
     }
     return [];
   }
@@ -772,9 +727,7 @@ export class SessionStoreManager {
   clearPlayerPack(playerId?: string): void {
     if (playerId) {
       inMemoryPlayerPacks.delete(playerId);
-      if (typeof localStorage !== 'undefined' && localStorage?.removeItem) {
-        try { localStorage.removeItem(`vtt_player_inventory_${playerId}`); } catch {}
-      }
+      safeStorageRemoveItem(`vtt_player_inventory_${playerId}`);
     } else {
       inMemoryPlayerPacks.clear();
     }
@@ -810,15 +763,9 @@ export class SessionStoreManager {
     const updatedPack = [normalizedItem, ...currentPack.filter(i => i.id !== normalizedItem.id)];
     inMemoryPlayerPacks.set(playerId, updatedPack);
 
-    if (typeof localStorage !== 'undefined' && localStorage?.setItem) {
-      try {
-        localStorage.setItem(`vtt_player_inventory_${playerId}`, JSON.stringify(updatedPack));
-      } catch (err) {
-        console.error('Failed to persist player pack:', err);
-      }
-    }
+    safeStorageSetItem(`vtt_player_inventory_${playerId}`, JSON.stringify(updatedPack));
 
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('vtt:inventory-updated', {
         detail: { characterId: playerId, item: normalizedItem }
       }));
@@ -848,14 +795,14 @@ export class SessionStoreManager {
       return { success: false, error: 'Trade quantity must be at least 1.' };
     }
 
-    const senderPack = this.getPlayerPack(senderId);
-    const itemIndex = senderPack.findIndex((i: any) => i.id === itemId);
+    const prevSenderPack = this.getPlayerPack(senderId).map((i: any) => ({ ...i }));
+    const itemIndex = prevSenderPack.findIndex((i: any) => i.id === itemId);
 
     if (itemIndex === -1) {
       return { success: false, error: `Item "${itemId}" not found in sender's pack.` };
     }
 
-    const sourceItem = senderPack[itemIndex];
+    const sourceItem = prevSenderPack[itemIndex];
     const availableQty = sourceItem.quantity && sourceItem.quantity > 0 ? sourceItem.quantity : 1;
 
     if (availableQty < quantity) {
@@ -878,36 +825,47 @@ export class SessionStoreManager {
       weight: sourceItem.weight !== undefined ? sourceItem.weight : sourceItem.weight_lbs,
     };
 
-    // 2. Atomic mutation of sender inventory
+    // 2. Prepare next sender inventory snapshot
+    const nextSenderPack = prevSenderPack.map((i: any) => ({ ...i }));
     if (availableQty > quantity) {
-      senderPack[itemIndex] = {
+      nextSenderPack[itemIndex] = {
         ...sourceItem,
         quantity: availableQty - quantity,
       };
     } else {
-      senderPack.splice(itemIndex, 1);
+      nextSenderPack.splice(itemIndex, 1);
     }
 
-    // 3. Atomic mutation of receiver inventory
-    const receiverPack = this.getPlayerPack(receiverId);
-    receiverPack.unshift(transferredItem);
+    // 3. Prepare next receiver inventory snapshot
+    const prevReceiverPack = this.getPlayerPack(receiverId).map((i: any) => ({ ...i }));
+    const nextReceiverPack = [transferredItem, ...prevReceiverPack];
 
-    // 4. Atomic persistence
-    inMemoryPlayerPacks.set(senderId, senderPack);
-    inMemoryPlayerPacks.set(receiverId, receiverPack);
-
-    if (typeof localStorage !== 'undefined' && localStorage?.setItem) {
-      try {
-        localStorage.setItem(`vtt_player_inventory_${senderId}`, JSON.stringify(senderPack));
-        localStorage.setItem(`vtt_player_inventory_${receiverId}`, JSON.stringify(receiverPack));
-      } catch (err) {
-        console.error('Failed to commit atomic trade persistence:', err);
+    // 4. Atomic persistence with rollback if the second write fails
+    if (typeof localStorage !== 'undefined') {
+      const senderWrite = safeStorageSetItem(
+        `vtt_player_inventory_${senderId}`,
+        JSON.stringify(nextSenderPack)
+      );
+      if (!senderWrite.ok) {
+        return { success: false, error: 'Storage persistence error during atomic trade commit.' };
+      }
+      const receiverWrite = safeStorageSetItem(
+        `vtt_player_inventory_${receiverId}`,
+        JSON.stringify(nextReceiverPack)
+      );
+      if (!receiverWrite.ok) {
+        safeStorageSetItem(`vtt_player_inventory_${senderId}`, JSON.stringify(prevSenderPack));
+        inMemoryPlayerPacks.set(senderId, prevSenderPack);
+        inMemoryPlayerPacks.set(receiverId, prevReceiverPack);
         return { success: false, error: 'Storage persistence error during atomic trade commit.' };
       }
     }
 
+    inMemoryPlayerPacks.set(senderId, nextSenderPack);
+    inMemoryPlayerPacks.set(receiverId, nextReceiverPack);
+
     // 5. Reactive client event dispatch
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
       window.dispatchEvent(new CustomEvent('vtt:inventory-updated', {
         detail: { characterId: senderId }
       }));
