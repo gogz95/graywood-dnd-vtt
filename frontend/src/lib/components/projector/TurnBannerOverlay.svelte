@@ -61,6 +61,10 @@
 
     if (!combatActive || !activeName) {
       isVisible = false;
+      currentActorName = null;
+      onDeckName = null;
+      actorConditions = [];
+      lastAnnouncedKey = '';
       if (hideTimer) {
         clearTimeout(hideTimer);
         hideTimer = null;
@@ -96,6 +100,7 @@
   });
 </script>
 
+{#if currentActorName}
 <aside
   aria-label="Combat Turn Advance Banner"
   class="fixed bottom-6 left-1/2 -translate-x-1/2 z-40 pointer-events-none transition-all duration-500 select-none {isVisible ? 'opacity-100 translate-y-0 scale-100' : 'opacity-0 translate-y-8 scale-95'}"
@@ -160,3 +165,4 @@
     </div>
   </div>
 </aside>
+{/if}

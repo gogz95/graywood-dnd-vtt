@@ -195,6 +195,13 @@ class ProjectorStore {
           };
         }
         if (data.type === 'PROJECTOR_CURTAIN_TOGGLE' && typeof data.isCurtained === 'boolean') {
+          if (
+            this.isCurtained === data.isCurtained &&
+            this.customCurtainImage === data.customCurtainImage &&
+            this.splashText === data.splashText
+          ) {
+            return;
+          }
           this.applyCurtainState(data.isCurtained, data.customCurtainImage, data.splashText, false);
         }
         if (data.type === 'SET_CAMERA_LOCK' && typeof data.isCameraLocked === 'boolean') {
@@ -336,8 +343,8 @@ class ProjectorStore {
     if (broadcastToCurtainStore) {
       // curtainStore fans out to BroadcastChannel + REST (/api/scene/curtain → WS).
       curtainStore.set(isCurtained, splashUrl);
+      this.postCurtainMessage();
     }
-    this.postCurtainMessage();
   }
 
   private postCurtainMessage(): void {

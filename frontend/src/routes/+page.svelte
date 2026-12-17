@@ -175,8 +175,10 @@
 
   $effect(() => {
     if (uiStore.activeView === 'canvas') {
-      activeTab = 'battlemat';
-      dmMapMode = 'tactical';
+      if (activeTab !== 'encounter') {
+        activeTab = 'battlemat';
+        dmMapMode = 'tactical';
+      }
     } else if (uiStore.activeView === 'atlas') {
       activeTab = 'battlemat';
       dmMapMode = 'atlas';
@@ -187,7 +189,9 @@
     } else if (uiStore.activeView === 'party') {
       activeTab = 'party';
     } else if (uiStore.activeView === 'journal') {
-      activeTab = 'handouts';
+      if (activeTab !== 'lore' && activeTab !== 'handouts') {
+        activeTab = 'lore';
+      }
     }
   });
 
@@ -453,6 +457,7 @@
     onToggleCombat={() => activeTab = activeTab === 'encounter' ? 'battlemat' : 'encounter'}
     onToggleCompendium={() => isCompendiumTrayOpen = !isCompendiumTrayOpen}
     onOpenIngest={() => isQuickIngestOpen = true}
+    onOpenEncounters={() => { uiStore.setActiveView('canvas'); activeTab = 'encounter'; }}
     isCompendiumOpen={isCompendiumTrayOpen}
   />
 

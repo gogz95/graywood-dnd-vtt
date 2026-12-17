@@ -2008,7 +2008,7 @@
 
         <!-- Floating Vector Drawing Toolbar (pointer-events: auto) -->
         <div
-          class="absolute bottom-3 z-20 pointer-events-auto flex flex-col items-center gap-2 transition-all duration-300 max-w-[calc(100%-6rem)]"
+          class="absolute {pluginHost.isBarebonesMode ? 'bottom-3' : 'bottom-20'} z-20 pointer-events-auto flex flex-col items-center gap-2 transition-all duration-300 max-w-[calc(100%-6rem)]"
           style={chatStore.isOpen ? 'left: calc(50% - 12rem); transform: translateX(-50%);' : 'left: 50%; transform: translateX(-50%);'}
         >
           <CanvasDrawingToolbar

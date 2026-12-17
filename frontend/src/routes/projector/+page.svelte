@@ -390,20 +390,6 @@
     }
     rafId = requestAnimationFrame(loop);
 
-    const channel = typeof window !== 'undefined' && 'BroadcastChannel' in window
-      ? new BroadcastChannel('graywood_vtt_channel')
-      : null;
-
-    if (channel) {
-      channel.onmessage = (e: MessageEvent) => {
-        if (e.data?.type === 'SHOW_HANDOUT') {
-          activeHandout = e.data.payload;
-        } else if (e.data?.type === 'HIDE_HANDOUT') {
-          activeHandout = null;
-        }
-      };
-    }
-
     const unsubBroadcaster = broadcaster.subscribe((event) => {
       if (event.type === 'SHOW_HANDOUT') {
         activeHandout = event.payload;
@@ -423,7 +409,6 @@
         cleanupSync = null;
         fn();
       }
-      channel?.close();
       unsubBroadcaster();
       if (rafId) cancelAnimationFrame(rafId);
     };

@@ -44,6 +44,23 @@
   let pluginTabs = $derived(pluginHost.getSlotBindings('sidebar_tab'));
   let activePluginTab = $state<string | null>(null);
 
+  const PLUGIN_ICON_MAP: Record<string, string> = {
+    'volume-2': '🔊',
+    'book-open': '📖',
+    'sparkles': '✨',
+    'cloud-download': '☁️',
+    'flask-conical': '⚗️',
+    'castle': '🏰',
+    'lightbulb': '💡',
+  };
+
+  function resolvePluginIcon(icon: string): string {
+    if (!icon) return '🧩';
+    if (icon in PLUGIN_ICON_MAP) return PLUGIN_ICON_MAP[icon];
+    if (/^[a-z0-9-]+$/i.test(icon)) return '🧩';
+    return icon;
+  }
+
   $effect(() => {
     if (
       activePluginTab &&
@@ -464,14 +481,15 @@
           </div>
         {/if}
         <div class="space-y-1">
-          {#each pluginTabs as tab (tab.pluginId)}
+          {#each pluginTabs as tab (`${tab.pluginId}:${tab.title}`)}
+            {@const tabKey = `${tab.pluginId}:${tab.title}`}
             <button
               type="button"
-              onclick={() => activePluginTab = activePluginTab === tab.pluginId ? null : tab.pluginId}
-              class="w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-semibold transition-all {activePluginTab === tab.pluginId ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'text-slate-300 hover:text-slate-100 hover:bg-slate-800/40'}"
+              onclick={() => activePluginTab = activePluginTab === tabKey ? null : tabKey}
+              class="w-full text-left px-3 py-2 rounded-xl flex items-center gap-2.5 text-xs font-semibold transition-all {activePluginTab === tabKey ? 'bg-indigo-600/30 text-indigo-300 border border-indigo-500/40' : 'text-slate-300 hover:text-slate-100 hover:bg-slate-800/40'}"
               title={tab.title}
             >
-              <span class="text-base leading-none select-none">{tab.icon}</span>
+              <span class="text-base leading-none select-none">{resolvePluginIcon(tab.icon)}</span>
               {#if !isCollapsed}
                 <span class="truncate">{tab.title}</span>
               {/if}
@@ -483,12 +501,12 @@
   </nav>
 
   {#if activePluginTab}
-    {@const activeBinding = pluginTabs.find(t => t.pluginId === activePluginTab)}
+    {@const activeBinding = pluginTabs.find(t => `${t.pluginId}:${t.title}` === activePluginTab)}
     {#if activeBinding}
       <div class="border-t border-slate-800 bg-slate-950/90 p-3 max-h-72 overflow-y-auto">
         <div class="flex items-center justify-between pb-2 mb-2 border-b border-slate-800/80 text-xs">
           <span class="font-bold text-slate-200 flex items-center gap-1.5">
-            <span>{activeBinding.icon}</span>
+            <span>{resolvePluginIcon(activeBinding.icon)}</span>
             <span>{activeBinding.title}</span>
           </span>
           <button

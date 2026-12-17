@@ -1,6 +1,6 @@
 # VTT Architectural References
 
-This document catalogs 169 open-source repositories organized by architectural role for a local-first, modular Virtual Tabletop (VTT) application (Graywood VTT).
+This document catalogs **177 active open-source repositories** (plus 1 archived/superseded entry) organized by architectural role for a local-first, modular Virtual Tabletop (VTT) application (Graywood VTT).
 
 > **Licensing note:** Copyleft (`AGPL-3.0`, `GPL-3.0`), non-commercial, `TBD`, and unlicensed repositories are included strictly as **architectural/concept references**—verify license terms before reusing code.
 
@@ -18,6 +18,7 @@ This document catalogs 169 open-source repositories organized by architectural r
 | anvaka/panzoom | https://github.com/anvaka/panzoom | DOM/SVG pan & zoom |
 | andyaiken/dojo | https://github.com/andyaiken/dojo | Multi-window sync |
 | doodlezucc/dungeonclub | https://github.com/doodlezucc/dungeonclub | Drawing tools & cursors |
+| amishne/mipui | https://github.com/amishne/mipui | Zero-signup collaborative grid map editor & exclusion-only mask/clipping (`MIT`) |
 | tarrasqueapp/tarrasqueapp | https://github.com/tarrasqueapp/tarrasqueapp | Grid alignment & plugin/core org layout |
 | two-shots-later/vitruvian-vtt | https://github.com/two-shots-later/vitruvian-vtt | Canvas layouts |
 | CheekyChinchilla/CozyVTT | https://github.com/CheekyChinchilla/CozyVTT | Minimalist mobile companion (see active fork `cdaters/RetroRealm-Tabletop`) |
@@ -28,10 +29,11 @@ This document catalogs 169 open-source repositories organized by architectural r
 | PapiPatJr/Aure-Relics-Grid | https://github.com/PapiPatJr/Aure-Relics-Grid | Grid overlays |
 | Khazlor/Open-VTT | https://github.com/Khazlor/Open-VTT | Layered canvas architecture |
 | Touisse/Drag_Drop_App | https://github.com/Touisse/Drag_Drop_App | Drag and drop collisions |
-| videojs/video.js | https://github.com/videojs/video.js | Animated map playback |
+| videojs/video.js | https://github.com/videojs/video.js | Animated map playback (note: native `<video>` / PixiJS video textures are leaner for local `.mp4`/`.webm` maps) |
 | encounterplus/web-client | https://github.com/encounterplus/web-client | Decoupled PixiJS ticker, `runMode=tv`, physical touch-token `TrackedObjectsContainer` (verify license) |
 | luiscastilho/dungeoneering | https://github.com/luiscastilho/dungeoneering | Barebones scope-discipline benchmark for slim local combat grids (`GPL-3.0`, inactive ~2024) |
 | skyloutyr/VTT | https://github.com/skyloutyr/VTT | 2D/3D deferred lighting & shader-graph ideas (C#/OpenGL, optional) |
+| drwhut/tabletop-club | https://github.com/drwhut/tabletop-club | Physics-based 3D tabletop environment (Godot; optional reference for `tactical-3d`) |
 | pixijs-userland/particle-emitter | https://github.com/pixijs-userland/particle-emitter | Rain/Flame/Smoke particle presets (`MIT`; check PixiJS v8 compatibility before adopting) |
 | gambit07/fxmaster | https://github.com/gambit07/fxmaster | Weather particles, lightning/color filters, elevation/POV weather suppression (Foundry module) |
 | rough-stuff/rough | https://github.com/rough-stuff/rough | Hand-drawn ink aesthetic for vector/procedural maps |
@@ -62,8 +64,8 @@ This document catalogs 169 open-source repositories organized by architectural r
 |------------|-----|--------------|
 | foundryvtt/dnd5e | https://github.com/foundryvtt/dnd5e | 5e schema, progression & native 2024 Bastion mechanics (`MIT` code; assets vary) |
 | foundryvtt/pf2e | https://github.com/foundryvtt/pf2e | Strict TypeScript TTRPG data-model & rule-element schema benchmark (`Apache-2.0`) |
-| 5e-bits/5e-database | https://github.com/5e-bits/5e-database | **[ARCHIVED Oct 2, 2026]** Legacy SRD JSON DB (merged into `5e-bits/5e-srd-api`) |
-| 5e-bits/5e-srd-api | https://github.com/5e-bits/5e-srd-api | Active SRD REST API, Zod schemas & 2024 monster data (`MIT`) |
+| 5e-bits/5e-srd-api | https://github.com/5e-bits/5e-srd-api | **Primary SRD API**: REST API, Zod schemas & 2024 monster data (`MIT`; replaces archived `5e-database`) |
+| downfallx/dnd-5e-srd-markdown | https://github.com/downfallx/dnd-5e-srd-markdown | Complete 2024 SRD 5.2.1 in clean GFM Markdown tables (ideal test corpus for FTS5, `lore-wiki` & RAG) |
 | avrae/avrae | https://github.com/avrae/avrae | Combat automation and sheet sync |
 | Kreozot/dnd5e-spells | https://github.com/Kreozot/dnd5e-spells | Spell dataset |
 | andreafra/dnd-spellbook | https://github.com/andreafra/dnd-spellbook | Spellbook UI |
@@ -79,7 +81,7 @@ This document catalogs 169 open-source repositories organized by architectural r
 | rodrigues-joaog/rpgSheet | https://github.com/rodrigues-joaog/rpgSheet | Reactive sheets |
 | FernDragonborn/charnik | https://github.com/FernDragonborn/charnik | Character builder |
 | NatsumeAoii/dnd5e-quickref | https://github.com/NatsumeAoii/dnd5e-quickref | Rules quick-reference |
-| ironmonk33/5e-srd-api | https://github.com/ironmonk33/5e-srd-api | Local Express rules API |
+| ironmonk33/5e-srd-api | https://github.com/ironmonk33/5e-srd-api | Alternative local Express rules API (distinct from primary `5e-bits/5e-srd-api`) |
 | IamFlowZ/dnd-graphql | https://github.com/IamFlowZ/dnd-graphql | GraphQL RPG schema |
 | justinritchie/dnd-rules-mcp-server | https://github.com/justinritchie/dnd-rules-mcp-server | MCP rules server |
 | josdejong/mathjs | https://github.com/josdejong/mathjs | Safe math formula evaluation |
@@ -98,6 +100,7 @@ This document catalogs 169 open-source repositories organized by architectural r
 | 2BAD/dice | https://github.com/2BAD/dice | Canvas 2D dice |
 | adiletbtrv/dicera | https://github.com/adiletbtrv/dicera | Notation parser |
 | MoPaMo/open-rolls | https://github.com/MoPaMo/open-rolls | Roll auditing |
+| atlas-vtt/atlas-dice | https://github.com/atlas-vtt/atlas-dice | External D&D Beyond / Demiplane sheet rolling bridge (`AGPL-3.0`; reference for `dnd-beyond` plugin) |
 | GameWithPixels/PixelsWebDemo | https://github.com/GameWithPixels/PixelsWebDemo | Official Web Bluetooth demo for `@systemic-games/pixels-web-connect` (`MIT`) |
 | foundryvtt/pixels | https://github.com/foundryvtt/pixels | Official Foundry Pixels Bluetooth dice integration module (`MIT`) |
 
@@ -108,14 +111,13 @@ This document catalogs 169 open-source repositories organized by architectural r
 | Repository | URL | Primary Role |
 |------------|-----|--------------|
 | hunter-read/grimoire | https://github.com/hunter-read/grimoire | Directory crawling & asset hashing |
+| DSPaul/COMPASS | https://github.com/DSPaul/COMPASS | TTRPG book/PDF/map resource manager (C#/Avalonia): PDF/ISBN metadata extraction, fuzzy search & folder-to-tag mapping |
 | UniversalVTT/UniversalVTT | https://github.com/UniversalVTT/UniversalVTT | UVTT/dd2vtt parser |
-| PSPDFKit/pdf-to-markdown | https://github.com/PSPDFKit/pdf-to-markdown | PDF to Markdown conversion |
+| PSPDFKit/pdf-to-markdown | https://github.com/PSPDFKit/pdf-to-markdown | PDF to Markdown conversion (alternative; Graywood bundles `mozilla/pdf.js` directly) |
 | mozilla/pdf.js | https://github.com/mozilla/pdf.js | Client-side PDF rendering & worker runtime (`Apache-2.0`) |
 | sindresorhus/file-type | https://github.com/sindresorhus/file-type | Magic byte validation |
 | crowbartools/TokenStamp | https://github.com/crowbartools/TokenStamp | Token rim generation |
 | RPTools/TokenTool | https://github.com/RPTools/TokenTool | Token border mask, PSD overlays & bulk PDF image extraction (`AGPL-3.0`) |
-| Durtur/Dungeoneer | https://github.com/Durtur/Dungeoneer | Map tile slicing |
-| samcf/ogres | https://github.com/samcf/ogres | Compendium packaging |
 | foundryvtt/foundryvtt-cli | https://github.com/foundryvtt/foundryvtt-cli | Official CLI for packing/unpacking LevelDB compendium packs (`MIT`) |
 | M-ybeme/Worldbinder | https://github.com/M-ybeme/Worldbinder | Asset tagging |
 
@@ -125,7 +127,6 @@ This document catalogs 169 open-source repositories organized by architectural r
 
 | Repository | URL | Primary Role |
 |------------|-----|--------------|
-| DSPaul/COMPASS | https://github.com/DSPaul/COMPASS | Hex-crawl travel engine |
 | Leaflet/Leaflet | https://github.com/Leaflet/Leaflet | Interactive world atlas |
 | Azgaar/Fantasy-Map-Generator | https://github.com/Azgaar/Fantasy-Map-Generator | World atlas separation (`settings → generators → data → renderer`, `MIT`) |
 | solmsted/harptos | https://github.com/solmsted/harptos | Calendar of Harptos, tendays, festivals, Shieldmeet & Selûne moon phases |
@@ -161,6 +162,7 @@ This document catalogs 169 open-source repositories organized by architectural r
 
 | Repository | URL | Primary Role |
 |------------|-----|--------------|
+| boardgameio/boardgame.io | https://github.com/boardgameio/boardgame.io | Turn/phase state machines, per-player secret-state stripping & multiplayer transport abstraction (`MIT`) |
 | yjs/yjs | https://github.com/yjs/yjs | CRDT real-time sync |
 | automerge/automerge | https://github.com/automerge/automerge | Local-first state sync |
 | peers/peerjs | https://github.com/peers/peerjs | WebRTC P2P networking |
@@ -181,13 +183,14 @@ This document catalogs 169 open-source repositories organized by architectural r
 
 | Repository | URL | Primary Role |
 |------------|-----|--------------|
-| tauri-apps/tauri | https://github.com/tauri-apps/tauri | Lightweight Rust desktop wrapper & IPC bridge (`MIT` / `Apache-2.0`) |
-| electron/electron | https://github.com/electron/electron | Desktop wrapper |
+| tauri-apps/tauri | https://github.com/tauri-apps/tauri | Lightweight Rust desktop wrapper & IPC bridge (`MIT` / `Apache-2.0`; Graywood's primary desktop target) |
+| phenomen/flc | https://github.com/phenomen/flc | Svelte + Tauri lightweight VTT desktop client (~5 MB binary) & macOS/WebKit WebView caveats (`MIT`) |
+| electron/electron | https://github.com/electron/electron | Alternative desktop wrapper (superseded by Tauri in Graywood) |
 | sql-js/sql.js | https://github.com/sql-js/sql.js | SQLite Wasm offline database |
 | dexie/Dexie.js | https://github.com/dexie/Dexie.js | IndexedDB wrapper |
 | leeoniya/uFuzzy | https://github.com/leeoniya/uFuzzy | Fast client fuzzy search |
 | krisk/Fuse | https://github.com/krisk/Fuse | Fuzzy search |
-| chroma-core/chroma | https://github.com/chroma-core/chroma | Local vector DB |
+| chroma-core/chroma | https://github.com/chroma-core/chroma | Local vector DB (external Python server; optional vs. SQLite FTS5) |
 | remarkjs/remark | https://github.com/remarkjs/remark | Markdown AST processor |
 
 ---
@@ -203,8 +206,8 @@ This document catalogs 169 open-source repositories organized by architectural r
 | ccampbell/mousetrap | https://github.com/ccampbell/mousetrap | Scoped keybindings |
 | fantasycalendar/FoundryVTT-Sequencer | https://github.com/fantasycalendar/FoundryVTT-Sequencer | Sequencing token animations, FX, sounds & hotbar macros (`MIT`) |
 | kamranahmedse/driver.js | https://github.com/kamranahmedse/driver.js | Lightweight spotlight/walkthrough onboarding tours (`MIT`) |
-| juditdidit/dm-screen | https://github.com/juditdidit/dm-screen | DM screen layout |
-| jaltepeter/dm-screen | https://github.com/jaltepeter/dm-screen | Collapsible reference tables |
+| juditdidit/dm-screen | https://github.com/juditdidit/dm-screen | DM screen layout (card-based layout reference) |
+| jaltepeter/dm-screen | https://github.com/jaltepeter/dm-screen | DM screen layout (collapsible reference tables) |
 | elymsyr/dungeon-master-tool | https://github.com/elymsyr/dungeon-master-tool | Dockable tools |
 | kunkristoffer/dnd-misc-tools | https://github.com/kunkristoffer/dnd-misc-tools | Quick utility modals |
 | TajwarSaiyeed/smart-todo | https://github.com/TajwarSaiyeed/smart-todo | Task tracking |
@@ -246,10 +249,15 @@ This document catalogs 169 open-source repositories organized by architectural r
 
 | Repository | URL | Primary Role |
 |------------|-----|--------------|
-| atlas-vtt/atlas-vtt | https://github.com/atlas-vtt/atlas-vtt | Local-first PixiJS v8 VTT, schema-version guardrails, Vitest/GPU Playwright split (`AGPL-3.0`; companion `atlas-dice`, `atlas-vtt-streamdeck`) |
-| Lebbitheplow/open-game-master | https://github.com/Lebbitheplow/open-dungeon-master | Local AI 5e (Ollama/llama.cpp/LM Studio, clamped audit-logged server tools, SQLite encrypted at rest, Pixels dice, `MIT`; formerly `open-dungeon-master`) |
+| atlas-vtt/atlas-vtt | https://github.com/atlas-vtt/atlas-vtt | Local-first PixiJS v8 VTT, schema-version guardrails, Vitest/GPU Playwright split (`AGPL-3.0`) |
+| Lebbitheplow/open-game-master | https://github.com/Lebbitheplow/open-game-master | Local AI 5e (Ollama/llama.cpp/LM Studio, clamped audit-logged server tools, encrypted SQLite, Pixels dice, `MIT`; formerly `open-dungeon-master`) |
 | Gravewright/gravewright | https://github.com/Gravewright/gravewright | Modular PixiJS VTT (alpha v0.4.1), server-side GM note filtering, `.uvtt` warnings, Smart Objects, Independent Module Permission (`GPL-3.0-only` core) |
-| RPTools/maptool | https://github.com/RPTools/maptool | Mature wall topology, per-token vision, projector play & hidden-control UX (`AGPL-3.0`; see `maptool-builtin-addons` for hook naming) |
+| RPTools/maptool | https://github.com/RPTools/maptool | Mature wall topology, per-token vision, projector play & hidden-control UX (`AGPL-3.0`) |
+| samcf/ogres | https://github.com/samcf/ogres | Lightweight, zero-signup, self-hosted browser VTT (`ogres.app`, Clojure/CLJS, native IndexedDB, Docker Compose; `AGPL-3.0`) |
+| Durtur/Dungeoneer | https://github.com/Durtur/Dungeoneer | Full 5e VTT (JS/Electron) with dynamic lighting, Dungeondraft wall import, mass token importer, encounter builder & initiative (`AGPL-3.0`) |
+| ArnoldSmith86/virtualtabletop | https://github.com/ArnoldSmith86/virtualtabletop | Self-hosted browser tabletop: URL-as-room sync, private zones, JSON widget editor, `--nolibrary` lean packaging, Docker + Nginx WebSocket proxy |
+| jaxankey/Virtual-Game-Table | https://github.com/jaxankey/Virtual-Game-Table | Ultra-minimal, zero-build synchronized game table with private viewing zones & zero hard-coded rules (`GPL-3.0`; `?mode=barebones` benchmark) |
+| Rolisteam (KDE) | https://invent.kde.org/kde/rolisteam | Long-running open-source VTT (C++/Qt): shared maps, handout push, dice & multi-channel audio (architecture/UX reference) |
 | owlbear-rodeo/sdk | https://github.com/owlbear-rodeo/sdk | Minimal TypeScript extension SDK contract for comparing against `pluginHost.svelte.ts` (`MIT`) |
 | rayners/foundryvtt-simple-calendar-compat | https://github.com/rayners/foundryvtt-simple-calendar-compat | Adapter/shim boundary decoupling plugin backends (0-based ↔ 1-based conversion, hook translation) |
 | VTTaleTeam/VTTale | https://github.com/VTTaleTeam/VTTale | Headless micro-kernel / hexagonal plugin boundary (`platform → api ← kernel ← module/gamesystem`, typed EventBus; Java, `TBD License`—concept only) |
@@ -259,36 +267,51 @@ This document catalogs 169 open-source repositories organized by architectural r
 
 ---
 
+## ARCHIVED / SUPERSEDED REFERENCES
+
+| Repository | URL | Status & Replacement |
+|------------|-----|----------------------|
+| 5e-bits/5e-database | https://github.com/5e-bits/5e-database | **Archived Oct 2, 2026** (read-only). Merged into `5e-bits/5e-srd-api` (Sec. 3). |
+
+---
+
 ## MAPPED CHECKLIST: KEY REPOSITORY UTILIZATION
 
-### Dynamic 2D Line of Sight, Multi-Floor Layers & Permanent Fog of War
-- `sruffle/2d-visibility`, `martindevans/Canvas-Fog-Of-War`, `mfogel/polygon-clipping`, `w8r/martinez`, `mourner/rbush`, `bgrins/javascript-astar`, `flauwekeul/honeycomb`, `madbence/node-bresenham`, `ondras/rot.js`
-- `Kruptein/PlanarAlly` — Dynamic lighting, doors & multi-floor balcony visibility
-- `grandseiken/foundryvtt-multilevel-tokens` — Region-based cross-floor teleport/cloning
-- `RPTools/maptool` — Wall topology, darkness & per-token vision edge cases
+### 1. Tactical Canvas, Vector Drawing & Weather VFX
+- `pixijs/pixijs`, `Lee-Martin/Pixi-VTT`, `davidfig/pixi-viewport`, `amishne/mipui`, `rough-stuff/rough`, `doodlezucc/dungeonclub`
+- `pixijs-userland/particle-emitter`, `gambit07/fxmaster` — Weather particles & filters
+- `encounterplus/web-client`, `beaurancourt/local-tabletop-map`, `cdaters/RetroRealm-Tabletop` — TV/projector displays & grid calibration
+- `drwhut/tabletop-club`, `skyloutyr/VTT` — Optional 3D viewport references
 
-### D&D 5e / 2024 Rules, Progression, Encounters & Compendiums
-- `foundryvtt/dnd5e`, `foundryvtt/pf2e` (strict TS schema benchmark), `5e-bits/5e-srd-api` (replaces archived `5e-bits/5e-database`), `SpikeTheDragon40k/DaybreakBuilder`
-- `ElmiMage/encounter-builder-2024` — 2024 DMG per-character XP budgets & Minion/Boss scaling
+### 2. Dynamic 2D Line of Sight, Multi-Floor Layers & Permanent Fog of War
+- `sruffle/2d-visibility`, `martindevans/Canvas-Fog-Of-War`, `mfogel/polygon-clipping`, `w8r/martinez`, `mourner/rbush`, `bgrins/javascript-astar`, `flauwekeul/honeycomb`, `madbence/node-bresenham`, `ondras/rot.js`
+- `Kruptein/PlanarAlly`, `grandseiken/foundryvtt-multilevel-tokens`, `RPTools/maptool`
+
+### 3. D&D 5e / 2024 Rules, Progression, Encounters & Compendiums
+- `foundryvtt/dnd5e`, `foundryvtt/pf2e`, `5e-bits/5e-srd-api`, `downfallx/dnd-5e-srd-markdown`, `SpikeTheDragon40k/DaybreakBuilder`
+- `ElmiMage/encounter-builder-2024`, `M-ybeme/Initiative-Tracker`, `Gurumi-glitch/war-table-5e`, `andyed/wyrdforge`
 - `avrae/avrae`, `Kreozot/dnd5e-spells`, `andreafra/dnd-spellbook`, `DovarFalcone/bag-of-holding`, `manuartero/dnd-beginner-character-sheet-5e-2024`, `volnuttz/5.5e-companion`, `TheGiddyLimit/5etools-utils`, `josdejong/mathjs`
 
-### Client-Side PDF, UVTT & Compendium Ingestion
-- `mozilla/pdf.js` — Bundled client-side PDF worker (`pdf.worker.min-*.mjs`)
-- `hunter-read/grimoire`, `UniversalVTT/UniversalVTT`, `PSPDFKit/pdf-to-markdown`, `sindresorhus/file-type`
-- `crowbartools/TokenStamp`, `RPTools/TokenTool` (PSD frames + bulk PDF image extraction), `Durtur/Dungeoneer`, `samcf/ogres`, `foundryvtt/foundryvtt-cli`, `M-ybeme/Worldbinder`
-- `Gravewright/gravewright` — `.uvtt`/`.dd2vtt`/`.df2vtt` approximation warning patterns
-
-### Calendar, Procedural Atlas, Weather VFX & Macros
-- `solmsted/harptos`, `rayners/fvtt-seasons-and-stars`, `vigoren/foundryvtt-simple-calendar`, `rayners/foundryvtt-simple-calendar-compat`
-- `Azgaar/Fantasy-Map-Generator`, `halftheopposite/graph-dungeon-generator`, `domasx2/dungeon-generator`, `watabou/TownGeneratorOS`, `rough-stuff/rough`
-- `pixijs-userland/particle-emitter`, `gambit07/fxmaster`, `fantasycalendar/FoundryVTT-Sequencer`, `kamranahmedse/driver.js`
-
-### Multi-Device Sync, Projector Displays, Hardware & Self-Hosting
-- `yjs/yjs`, `automerge/automerge`, `peers/peerjs`, `webrtc/samples`, `sjbrown/togetherness`, `owlbear-rodeo/owlbear-rodeo-legacy`
-- `soldair/node-qrcode` — Companion phone QR pairing + PIN
-- `encounterplus/web-client`, `beaurancourt/local-tabletop-map`, `cdaters/RetroRealm-Tabletop`
+### 4. Dice, 3D Rolling & Physical Hardware
+- `avrae/d20`, `dice-roller/rpg-dice-roller`, `fullpipe/ts-dice-math`, `3d-dice/dice-box`, `Major-Muff/teal-dice`, `2BAD/dice`, `MoPaMo/open-rolls`
+- `atlas-vtt/atlas-dice` — External D&D Beyond / Demiplane rolling
 - `GameWithPixels/PixelsWebDemo`, `foundryvtt/pixels`, `hawsen-the-first/Fluxam-Graag` (CV concept only)
-- `tauri-apps/tauri`, `felddy/foundryvtt-docker`, `dungeon-revealer/dungeon-revealer`
 
-### Barebones Core, Addon SDK Boundaries & Local AI
-- `atlas-vtt/atlas-vtt`, `luiscastilho/dungeoneering`, `owlbear-rodeo/sdk`, `VTTaleTeam/VTTale` (micro-kernel boundary concept), `Lebbitheplow/open-game-master` (clamped local AI tool execution)
+### 5. Client-Side PDF, UVTT & Compendium Ingestion
+- `mozilla/pdf.js`, `DSPaul/COMPASS`, `hunter-read/grimoire`, `UniversalVTT/UniversalVTT`, `PSPDFKit/pdf-to-markdown`, `sindresorhus/file-type`
+- `crowbartools/TokenStamp`, `RPTools/TokenTool`, `foundryvtt/foundryvtt-cli`, `M-ybeme/Worldbinder`, `Gravewright/gravewright`
+
+### 6. Calendar, Procedural Atlas, Lore & Macros
+- `solmsted/harptos`, `rayners/fvtt-seasons-and-stars`, `vigoren/foundryvtt-simple-calendar`, `rayners/foundryvtt-simple-calendar-compat`
+- `Leaflet/Leaflet`, `Azgaar/Fantasy-Map-Generator`, `halftheopposite/graph-dungeon-generator`, `domasx2/dungeon-generator`, `watabou/TownGeneratorOS`
+- `fantasycalendar/FoundryVTT-Sequencer`, `immerjs/immer`, `kamranahmedse/driver.js`, `jamiebuilds/tinykeys`
+
+### 7. Multi-Device Sync, Desktop Runtime, Persistence & Audio
+- `boardgameio/boardgame.io`, `yjs/yjs`, `automerge/automerge`, `peers/peerjs`, `webrtc/samples`, `sjbrown/togetherness`, `owlbear-rodeo/owlbear-rodeo-legacy`, `soldair/node-qrcode`
+- `tauri-apps/tauri`, `phenomen/flc`, `sql-js/sql.js`, `dexie/Dexie.js`, `leeoniya/uFuzzy`, `remarkjs/remark`
+- `goldfire/howler.js`, `Tonejs/Tone.js`, `resonance-audio/resonance-audio-web-sdk`, `michaelgrosman/soundboard`, `owlbear-rodeo/kenku-fm`, `bbc/waveform-data.js`
+
+### 8. Barebones Core, Addon SDK Boundaries, Local AI & Self-Hosting
+- `atlas-vtt/atlas-vtt`, `samcf/ogres`, `Durtur/Dungeoneer`, `ArnoldSmith86/virtualtabletop`, `jaxankey/Virtual-Game-Table`, `luiscastilho/dungeoneering`, `Rolisteam (KDE)`
+- `owlbear-rodeo/sdk`, `VTTaleTeam/VTTale` (micro-kernel boundary concept), `Lebbitheplow/open-game-master` (clamped local AI tool execution)
+- `felddy/foundryvtt-docker`, `dungeon-revealer/dungeon-revealer`
