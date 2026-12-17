@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -20,21 +20,14 @@ interface FogLayerState {
 }
 
 test.describe('Fog of War Polygons & Freehand Shroud Suite', () => {
-    test('Verifies circular fog carving, polygon shrouding, soft exploration persistence, and player mask opacity', async ({ page }) => {
+    test('Verifies circular fog carving, polygon shrouding, soft exploration persistence, and player mask opacity', async ({ page, vtt }) => {
         test.setTimeout(90000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/fog_polygons_report.md');
         const logEntries: string[] = [];
 
-        // ── Step 0: Robust Navigation & Onboarding Dismissal ───────────────────────
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-        const skipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-        if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await skipBtn.click({ force: true }).catch(() => { });
-            await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-        }
+        // ── Step 0: Barebones Core Navigation & Onboarding Dismissal ───────────────
+        await vtt.openBarebones({ mockApi: true });
 
         try {
             // ── Step 1: Initialize Fog Layer Baseline ────────────────────────────────
@@ -47,9 +40,6 @@ test.describe('Fog of War Polygons & Freehand Shroud Suite', () => {
             };
 
             await page.evaluate((fog) => {
-                localStorage.setItem('vtt_wizard_completed', 'true');
-                localStorage.setItem('graywood_setup_dismissed', 'true');
-
                 const FOG_KEY = 'vtt_fog_mask_state';
                 localStorage.setItem(FOG_KEY, JSON.stringify(fog));
             }, initialFog);

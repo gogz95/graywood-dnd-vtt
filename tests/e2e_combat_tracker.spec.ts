@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -12,21 +12,14 @@ interface CombatantRecord {
 }
 
 test.describe('Combat Tracker & HP Lifecycle Suite', () => {
-    test('Verifies initiative ordering, turn progression, damage calculation, and 0 HP condition triggers', async ({ page }) => {
+    test('Verifies initiative ordering, turn progression, damage calculation, and 0 HP condition triggers', async ({ page, vtt }) => {
         test.setTimeout(90000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/combat_tracker_report.md');
         const logEntries: string[] = [];
 
-        // ── Step 0: Robust Navigation & Onboarding Dismissal ───────────────────────
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-        const skipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-        if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await skipBtn.click({ force: true }).catch(() => { });
-            await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-        }
+        // ── Step 0: Barebones Core Navigation & Onboarding Dismissal ───────────────
+        await vtt.openBarebones({ mockApi: true });
 
         try {
             // ── Step 1: Seed Combat Encounter with 3 Entities ────────────────────────
@@ -63,9 +56,6 @@ test.describe('Combat Tracker & HP Lifecycle Suite', () => {
 
             await page.evaluate(
                 ({ combatants, heroA, heroB, monster }) => {
-                    localStorage.setItem('vtt_wizard_completed', 'true');
-                    localStorage.setItem('graywood_setup_dismissed', 'true');
-
                     // Seed battlemat tokens
                     const BATTLEMAT_KEY = 'vtt_battlemat_state';
                     const rawBM = localStorage.getItem(BATTLEMAT_KEY);
@@ -231,9 +221,8 @@ test.describe('Combat Tracker & HP Lifecycle Suite', () => {
         }
     });
 
-    test('Phase E4: Flanking geometry detector (135° to 225°)', async ({ page }) => {
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+    test('Phase E4: Flanking geometry detector (135° to 225°)', async ({ page, vtt }) => {
+        await vtt.openBarebones({ mockApi: true });
 
         const result = await page.evaluate(() => {
             // Function mirroring checkFlankingAdvantage in combatLoopEngine.ts
@@ -280,9 +269,8 @@ test.describe('Combat Tracker & HP Lifecycle Suite', () => {
         expect(result.orthogonalFlank.isFlanking).toBe(false);
     });
 
-    test('Phase E4: Lair Action slot injection at initiative 20', async ({ page }) => {
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+    test('Phase E4: Lair Action slot injection at initiative 20', async ({ page, vtt }) => {
+        await vtt.openBarebones({ mockApi: true });
 
         const initiativeOrder = await page.evaluate(() => {
             const combatants = [
@@ -321,9 +309,8 @@ test.describe('Combat Tracker & HP Lifecycle Suite', () => {
         expect(initiativeOrder[2].name).toBe('Ancient Red Dragon');
     });
 
-    test('Phase E4: Legendary Action economy and turn transitions', async ({ page }) => {
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+    test('Phase E4: Legendary Action economy and turn transitions', async ({ page, vtt }) => {
+        await vtt.openBarebones({ mockApi: true });
 
         const result = await page.evaluate(() => {
             const boss = {

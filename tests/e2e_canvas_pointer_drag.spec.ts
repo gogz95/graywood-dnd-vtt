@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -18,21 +18,14 @@ interface InteractiveToken {
 }
 
 test.describe('Canvas Pointer Drag, Panning & Zoom Focal Math Suite', () => {
-    test('Verifies real canvas pointer dragging, grid snapping, middle-click pan, and focal-point wheel zoom', async ({ page }) => {
+    test('Verifies real canvas pointer dragging, grid snapping, middle-click pan, and focal-point wheel zoom', async ({ page, vtt }) => {
         test.setTimeout(90000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/canvas_pointer_drag_report.md');
         const logEntries: string[] = [];
 
-        // ── Step 0: Robust Navigation & Onboarding Dismissal ───────────────────────
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-        const skipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-        if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await skipBtn.click({ force: true }).catch(() => { });
-            await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-        }
+        // ── Step 0: Barebones Core Navigation & Onboarding Dismissal ───────────────
+        await vtt.openBarebones({ mockApi: true });
 
         try {
             // ── Step 1: Initialize Viewport Canvas & Draggable Token ─────────────────
@@ -53,9 +46,6 @@ test.describe('Canvas Pointer Drag, Panning & Zoom Focal Math Suite', () => {
             };
 
             await page.evaluate(({ token, transform }) => {
-                localStorage.setItem('vtt_wizard_completed', 'true');
-                localStorage.setItem('graywood_setup_dismissed', 'true');
-
                 const BATTLEMAT_KEY = 'vtt_battlemat_state';
                 const state = {
                     cellSizePx: 50,

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, dismissSetupWizard } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -21,22 +21,14 @@ interface PersistenceDiscrepancy {
 }
 
 test.describe('State Recovery & Reload Resiliency Suite', () => {
-  test('Verifies token coordinates, metadata, turn tracker, and storage cleanup across reload', async ({ page }) => {
+  test('Verifies token coordinates, metadata, turn tracker, and storage cleanup across reload', async ({ page, vtt }) => {
     test.setTimeout(120000);
 
     const discrepancies: PersistenceDiscrepancy[] = [];
     const reportPath = path.resolve('logs/persistence_test_report.md');
 
-    // ── Step 0: Robust Navigation ─────────────────────────────────────────────
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-    // Dismiss onboarding wizard modal if present on initial load
-    const initialSkipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-    if (await initialSkipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await initialSkipBtn.click({ force: true }).catch(() => { });
-      await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-    }
+    // ── Step 0: Barebones Core Navigation ─────────────────────────────────────
+    await vtt.openBarebones({ mockApi: true });
 
     try {
       // ── Step 1: Setup State ──────────────────────────────────────────────────
@@ -123,10 +115,6 @@ test.describe('State Recovery & Reload Resiliency Suite', () => {
 
       // ── Step 2: Record Pre-Reload Baseline Variables ──────────────────────────
       const preReload = await page.evaluate(() => {
-        // Prevent onboarding dialog from unmounting canvas on cold reload
-        localStorage.setItem('vtt_wizard_completed', 'true');
-        localStorage.setItem('graywood_setup_dismissed', 'true');
-
         const battlemat = JSON.parse(localStorage.getItem('vtt_battlemat_state') || '{}');
         const encounters = JSON.parse(localStorage.getItem('vtt_encounters') || '{}');
 
@@ -141,12 +129,8 @@ test.describe('State Recovery & Reload Resiliency Suite', () => {
       // ── Reload Step ──────────────────────────────────────────────────────────
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30000 });
 
-      // Dismiss setup modal if it reappears after reload
-      const reloadSkipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-      if (await reloadSkipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-        await reloadSkipBtn.click({ force: true }).catch(() => { });
-        await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-      }
+      await dismissSetupWizard(page);
+      await vtt.assertZeroAddons();
 
       // Ensure browser DOM and client storage are fully hydrated
       await page.waitForFunction(() => document.readyState === 'complete');

@@ -5,6 +5,7 @@ export default defineConfig({
   tsconfig: './tsconfig.e2e.json',
   timeout: 120000,
   use: {
+    baseURL: process.env.VTT_URL || 'http://localhost:5173',
     headless: true,
   },
   webServer: {

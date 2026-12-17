@@ -1,4 +1,5 @@
-import { test, expect, type BrowserContext, type Page } from '@playwright/test';
+import type { BrowserContext, Page } from '@playwright/test';
+import { test, expect, openBarebones, resetVttState, type ApiMockController } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -6,7 +7,6 @@ test.describe('Multi-Client Live Sync Suite (DM Screen <-> TV Projector)', () =>
     test('Verifies token movement synchronization, projector mirroring, and DM secret roll redaction', async ({ browser }) => {
         test.setTimeout(120000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/multi_client_sync_report.md');
         const logEntries: string[] = [];
 
@@ -15,6 +15,8 @@ test.describe('Multi-Client Live Sync Suite (DM Screen <-> TV Projector)', () =>
         let projectorContext: BrowserContext | null = null;
         let dmPage: Page | null = null;
         let projectorPage: Page | null = null;
+        let dmMocks: ApiMockController | null = null;
+        let projectorMocks: ApiMockController | null = null;
 
         try {
             dmContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -23,21 +25,21 @@ test.describe('Multi-Client Live Sync Suite (DM Screen <-> TV Projector)', () =>
             dmPage = await dmContext.newPage();
             projectorPage = await projectorContext.newPage();
 
-            // 1. Initialize DM Session
-            await dmPage.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            // 1. Initialize DM Session in Barebones Core Mode
+            const dmBoot = await openBarebones(dmPage, { mockApi: true });
+            dmMocks = dmBoot.apiMocks;
 
-            const dmSkipBtn = dmPage.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-            if (await dmSkipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-                await dmSkipBtn.click({ force: true }).catch(() => { });
-                await dmPage.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-            }
-
-            // 2. Initialize Projector Session (/projector)
-            const projectorUrl = `${appUrl.replace(/\/$/, '')}/projector`;
-            await projectorPage.goto(projectorUrl, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(async () => {
-                // Fallback if route uses hash or query routing
-                await projectorPage?.goto(`${appUrl}/#/projector`, { waitUntil: 'domcontentloaded', timeout: 10000 });
-            });
+            // 2. Initialize Projector Session (/projector) in Barebones Core Mode
+            const projBoot = await openBarebones(projectorPage, {
+                path: '/projector',
+                mockApi: true,
+            }).catch(async () =>
+                openBarebones(projectorPage!, {
+                    path: '/#/projector',
+                    mockApi: true,
+                })
+            );
+            projectorMocks = projBoot.apiMocks;
 
             // ── Step 1: Token State Sync via BroadcastChannel / Storage ─────────────
             const testTokenId = `sync-hero-${Date.now()}`;
@@ -178,7 +180,11 @@ test.describe('Multi-Client Live Sync Suite (DM Screen <-> TV Projector)', () =>
             logEntries.push(`✅ [TV Projector] Confirmed secret DM roll is completely redacted from public viewer`);
 
         } finally {
-            // Teardown Contexts
+            // Teardown Mocks, State & Contexts
+            if (dmMocks) await dmMocks.restore().catch(() => { });
+            if (projectorMocks) await projectorMocks.restore().catch(() => { });
+            if (dmPage) await resetVttState(dmPage).catch(() => { });
+            if (projectorPage) await resetVttState(projectorPage).catch(() => { });
             if (dmContext) await dmContext.close().catch(() => { });
             if (projectorContext) await projectorContext.close().catch(() => { });
 

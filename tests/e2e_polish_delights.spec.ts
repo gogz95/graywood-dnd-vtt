@@ -1,22 +1,24 @@
 // tests/e2e_polish_delights.spec.ts
 // E2E Test Suite: Demo Encounter Seeding, Projector Curtain Sync, Alt+Scroll Elevation, Condition Tooltips & Hotkeys Modal
 
-import { test, expect } from '@playwright/test';
+import { test, expect, openBarebones, resetVttState } from './helpers';
 
 test.describe('Polish Delights E2E Suite', () => {
   test.setTimeout(90000);
 
-  test('Test 1: Demo Encounter Seeding (Ambush at Triboar Trail)', async ({ page }) => {
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-
+  test('Test 1: Demo Encounter Seeding (Ambush at Triboar Trail)', async ({ page, vtt }) => {
     // Clear completed wizard flags so SetupWizardModal opens
     await page.addInitScript(() => {
       localStorage.removeItem('wizardCompleted');
       localStorage.removeItem('vtt_wizard_completed');
       localStorage.removeItem('graywood_setup_dismissed');
+      localStorage.removeItem('graywood_wizard_completed');
+      localStorage.removeItem('vtt_setup_completed');
+      localStorage.removeItem('vtt_setup_complete');
+      localStorage.removeItem('hasCompletedWizard');
     });
 
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+    await vtt.openBarebones({ skipWizard: false, mockApi: true });
 
     // Look for the "Explore Demo Encounter (Instant Play)" CTA button in SetupWizardModal
     const demoCta = page.locator('button:has-text("Explore Demo Encounter")').first();
@@ -56,60 +58,48 @@ test.describe('Polish Delights E2E Suite', () => {
     expect(encounterState.rosterLength).toBe(4);
   });
 
-  test('Test 2: Projector Curtain Sync (F9 Hotkey & Blackout Broadcast)', async ({ context, page: dmPage }) => {
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-
-    await dmPage.addInitScript(() => {
-      localStorage.setItem('hasCompletedWizard', 'true');
-      localStorage.setItem('wizardCompleted', 'true');
-      localStorage.setItem('graywood_setup_dismissed', 'true');
-    });
-    await dmPage.goto(appUrl, { waitUntil: 'domcontentloaded' });
-
-    // Dismiss any modal if open
-    const skipBtn = dmPage.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-    if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await skipBtn.click({ force: true }).catch(() => {});
-    }
+  test('Test 2: Projector Curtain Sync (F9 Hotkey & Blackout Broadcast)', async ({ context, page: dmPage, vtt }) => {
+    await vtt.openBarebones({ mockApi: true });
 
     // Open secondary projector window
     const projectorPage = await context.newPage();
-    await projectorPage.goto(`${appUrl}/projector`, { waitUntil: 'domcontentloaded' });
-    await projectorPage.waitForTimeout(500);
+    const projBoot = await openBarebones(projectorPage, {
+      path: '/projector',
+      mockApi: true,
+    });
+    try {
+      await projectorPage.waitForTimeout(500);
 
-    // Click the Curtain button in the DM header OR press F9
-    const curtainBtn = dmPage.locator('button:has-text("Curtain")').first();
-    if (await curtainBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await curtainBtn.click();
-    } else {
-      await dmPage.keyboard.press('F9');
+      // Click the Curtain button in the DM header OR press F9
+      const curtainBtn = dmPage.locator('button:has-text("Curtain")').first();
+      if (await curtainBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await curtainBtn.click();
+      } else {
+        await dmPage.keyboard.press('F9');
+      }
+
+      // Assert projector curtain overlay is visible on /projector
+      const curtainOverlay = projectorPage.locator('#projector-curtain');
+      await expect(curtainOverlay).toBeVisible({ timeout: 5000 });
+
+      // Toggle off again
+      if (await curtainBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
+        await curtainBtn.click();
+      } else {
+        await dmPage.keyboard.press('F9');
+      }
+
+      // Assert projector curtain returns to normal battlemap view
+      await expect(curtainOverlay).not.toBeVisible({ timeout: 5000 });
+    } finally {
+      await projBoot.apiMocks?.restore().catch(() => {});
+      await resetVttState(projectorPage).catch(() => {});
+      await projectorPage.close().catch(() => {});
     }
-
-    // Assert projector curtain overlay is visible on /projector
-    const curtainOverlay = projectorPage.locator('#projector-curtain');
-    await expect(curtainOverlay).toBeVisible({ timeout: 5000 });
-
-    // Toggle off again
-    if (await curtainBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-      await curtainBtn.click();
-    } else {
-      await dmPage.keyboard.press('F9');
-    }
-
-    // Assert projector curtain returns to normal battlemap view
-    await expect(curtainOverlay).not.toBeVisible({ timeout: 5000 });
-
-    await projectorPage.close();
   });
 
-  test('Test 3: Alt + Scroll Rapid Token Elevation', async ({ page }) => {
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-
-    await page.addInitScript(() => {
-      localStorage.setItem('wizardCompleted', 'true');
-      localStorage.setItem('graywood_setup_dismissed', 'true');
-    });
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+  test('Test 3: Alt + Scroll Rapid Token Elevation', async ({ page, vtt }) => {
+    await vtt.openBarebones({ mockApi: true });
 
     // Dispatch and evaluate Alt + Scroll wheel stepping
     const elevationResult = await page.evaluate(() => {
@@ -152,14 +142,8 @@ test.describe('Polish Delights E2E Suite', () => {
     expect(elevationResult.elevClampedMin).toBe(-100);
   });
 
-  test('Test 4: Mechanical Condition Tooltip Display', async ({ page }) => {
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-
-    await page.addInitScript(() => {
-      localStorage.setItem('wizardCompleted', 'true');
-      localStorage.setItem('graywood_setup_dismissed', 'true');
-    });
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+  test('Test 4: Mechanical Condition Tooltip Display', async ({ page, vtt }) => {
+    await vtt.openBarebones({ mockApi: true });
 
     // Check condition rule dictionary for Blinded, Paralyzed, Poisoned
     const conditionRules = await page.evaluate(() => {
@@ -184,14 +168,8 @@ test.describe('Polish Delights E2E Suite', () => {
     expect(conditionRules.poisonedSummary).toContain('Disadvantage on attack rolls and ability checks');
   });
 
-  test('Test 5: Hotkeys Modal Mount on ? / F1', async ({ page }) => {
-    const appUrl = process.env.VTT_URL || 'http://localhost:5173';
-
-    await page.addInitScript(() => {
-      localStorage.setItem('wizardCompleted', 'true');
-      localStorage.setItem('graywood_setup_dismissed', 'true');
-    });
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+  test('Test 5: Hotkeys Modal Mount on ? / F1', async ({ page, vtt }) => {
+    await vtt.openBarebones({ mockApi: true });
 
     // Press ? (Shift + /) to toggle Hotkeys modal
     await page.keyboard.press('Shift+Slash');

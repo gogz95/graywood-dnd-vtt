@@ -55,7 +55,7 @@ test.describe('WIRE-16 & Phase E2: PDF Room Parsing & Creature Token Spawner', (
         occupiedCoords.add(`${tok.x},${tok.y}`);
       }
 
-      const newlySpawned: Array<{ id: string; name: string; x: number; y: number }> = [];
+      const newlySpawned: Array<{ id: string; name: string; x: number; y: number; hp: number; ac: number }> = [];
       let nextCol = 10;
       let nextRow = 10;
 

@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -13,21 +13,14 @@ interface WallSegment {
 }
 
 test.describe('Dynamic Lighting, Walls & Vision Occlusion Suite', () => {
-    test('Verifies wall segment placement, raycast occlusion behind barriers, and fog toggling', async ({ page }) => {
+    test('Verifies wall segment placement, raycast occlusion behind barriers, and fog toggling', async ({ page, vtt }) => {
         test.setTimeout(90000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/lighting_walls_vision_report.md');
         const logEntries: string[] = [];
 
-        // ── Step 0: Robust Navigation & Onboarding Dismissal ───────────────────────
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-        const skipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-        if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await skipBtn.click({ force: true }).catch(() => { });
-            await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-        }
+        // ── Step 0: Barebones Core Navigation & Onboarding Dismissal ───────────────
+        await vtt.openBarebones({ mockApi: true });
 
         try {
             // ── Step 1: Place a Wall Segment Between Two Points ───────────────────────
@@ -54,9 +47,6 @@ test.describe('Dynamic Lighting, Walls & Vision Occlusion Suite', () => {
 
             await page.evaluate(
                 ({ wall, hero }) => {
-                    localStorage.setItem('vtt_wizard_completed', 'true');
-                    localStorage.setItem('graywood_setup_dismissed', 'true');
-
                     const BATTLEMAT_KEY = 'vtt_battlemat_state';
                     const raw = localStorage.getItem(BATTLEMAT_KEY);
                     const state = raw ? JSON.parse(raw) : {};

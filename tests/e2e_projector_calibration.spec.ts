@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './helpers';
 import * as fs from 'fs';
 import * as path from 'path';
 
@@ -14,21 +14,14 @@ interface ProjectorCalibrationConfig {
 }
 
 test.describe('TV Projector Mask Calibration, Display Overscan & Hardware Bezels Suite', () => {
-    test('Verifies 1-inch physical mini scale calibration, overscan compensation, keystone matrix math, and blackout curtain', async ({ page }) => {
+    test('Verifies 1-inch physical mini scale calibration, overscan compensation, keystone matrix math, and blackout curtain', async ({ page, vtt }) => {
         test.setTimeout(90000);
 
-        const appUrl = process.env.VTT_URL || 'http://localhost:5173';
         const reportPath = path.resolve('logs/projector_calibration_report.md');
         const logEntries: string[] = [];
 
-        // ── Step 0: Robust Navigation & Onboarding Dismissal ───────────────────────
-        await page.goto(appUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-
-        const skipBtn = page.locator('button:has-text("✕ Skip"), button:has-text("Skip")').first();
-        if (await skipBtn.isVisible({ timeout: 2000 }).catch(() => false)) {
-            await skipBtn.click({ force: true }).catch(() => { });
-            await page.locator('dialog').waitFor({ state: 'hidden', timeout: 5000 }).catch(() => { });
-        }
+        // ── Step 0: Barebones Core Navigation & Onboarding Dismissal ───────────────
+        await vtt.openBarebones({ mockApi: true });
 
         try {
             // ── Step 1: Initialize Projector Hardware Calibration State ──────────────
@@ -46,9 +39,6 @@ test.describe('TV Projector Mask Calibration, Display Overscan & Hardware Bezels
             };
 
             await page.evaluate((config) => {
-                localStorage.setItem('vtt_wizard_completed', 'true');
-                localStorage.setItem('graywood_setup_dismissed', 'true');
-
                 const CALIBRATION_KEY = 'vtt_projector_calibration';
                 localStorage.setItem(CALIBRATION_KEY, JSON.stringify(config));
             }, initialCalibration);
