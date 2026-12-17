@@ -273,7 +273,8 @@ if (typeof window !== 'undefined') {
   getCustomItems().catch(() => {});
 }
 
-export { compendiumStore } from './compendiumStore.svelte';
+import { compendiumStore } from './compendiumStore.svelte';
+export { compendiumStore };
 
 export function openProvenanceModal(source: string, page: number, exactMatch?: string) {
   compendiumStore.openProvenanceModal(source, page, exactMatch);

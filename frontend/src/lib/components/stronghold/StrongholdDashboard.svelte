@@ -18,15 +18,15 @@
   const STORAGE_STRONGHOLD_KEY = 'vtt_stronghold_state';
 
   const DEFAULT_STRONGHOLD: StrongholdState = {
-    id: 'stronghold-alpha',
-    name: 'Greystone Bastion',
+    id: 'stronghold-primary',
+    name: 'New Stronghold',
     type: 'Outpost',
-    currentRp: 3, // Starts with 3 RP
-    facilities: ['alchemy_lab', 'watchtower'], // 2 RP allocated
-    skilledHirelingsCount: 2, // 1 Alchemist + 1 Scout
-    unskilledHirelingsCount: 4, // 4 Laborers/Lookouts
+    currentRp: 1,
+    facilities: [],
+    skilledHirelingsCount: 0,
+    unskilledHirelingsCount: 0,
     daysUnpaid: 0,
-    treasuryGp: 15400,
+    treasuryGp: 0,
     activeUpgrade: null,
   };
 

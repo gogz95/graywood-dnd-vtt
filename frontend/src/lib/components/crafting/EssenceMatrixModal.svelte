@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { ElementalEssence, ItemSocket, CraftingEvaluation } from '../../../types/crafting';
   import { dispatchSoundEvent } from '../../audio/soundboardBridge';
+  import { compendiumDb, type CompendiumItem } from '../../db/compendiumDb';
   import Icons from '../../../components/Icons.svelte';
 
   export interface CraftableEquipment {
@@ -20,18 +21,10 @@
     onClose?: () => void;
   } = $props();
 
-  const SAMPLE_ITEMS: CraftableEquipment[] = [
-    { id: 'eq-longsword', name: 'Valyrian Steel Longsword', type: 'weapon', max_sockets: 2, base_ac_or_damage: '1d8 Slashing' },
-    { id: 'eq-greatsword', name: 'Runic Zweihander', type: 'weapon', max_sockets: 2, base_ac_or_damage: '2d6 Slashing' },
-    { id: 'eq-crossbow', name: 'Heavy Siege Crossbow', type: 'weapon', max_sockets: 1, base_ac_or_damage: '1d10 Piercing' },
-    { id: 'eq-plate', name: 'Bulwark Full Plate', type: 'armor', max_sockets: 3, base_ac_or_damage: '18 Base AC' },
-    { id: 'eq-cuirass', name: 'Dunewarden Chainmail', type: 'armor', max_sockets: 2, base_ac_or_damage: '16 Base AC' },
-    { id: 'eq-leather', name: 'Shadow-Stalker Studded Leather', type: 'armor', max_sockets: 2, base_ac_or_damage: '12 + Dex AC' },
-  ];
-
-  let selectedItem = $state<CraftableEquipment>(SAMPLE_ITEMS[0]);
+  let equipmentItems = $state<CraftableEquipment[]>([]);
+  let selectedItem = $state<CraftableEquipment | null>(null);
   let essences = $state<ElementalEssence[]>([]);
-  let slottedEssenceIds = $state<(string | null)[]>([null, null]);
+  let slottedEssenceIds = $state<(string | null)[]>([]);
   let hasAlchemicalLab = $state(true); // Player Stronghold facility state
   let essenceSearch = $state('');
   let activeCategory = $state('All');
@@ -48,8 +41,45 @@
   ];
 
   onMount(async () => {
-    await fetchEssences();
+    await Promise.all([fetchEssences(), loadEquipmentItems()]);
   });
+
+  function mapCompendiumItem(item: CompendiumItem): CraftableEquipment | null {
+    const t = item.type.toLowerCase();
+    if (t.includes('weapon')) {
+      return {
+        id: item.id,
+        name: item.name,
+        type: 'weapon',
+        max_sockets: 2,
+        base_ac_or_damage: item.damage || '1d8',
+      };
+    }
+    if (t.includes('armor') || t.includes('shield')) {
+      return {
+        id: item.id,
+        name: item.name,
+        type: 'armor',
+        max_sockets: 3,
+        base_ac_or_damage: item.armorClass ? `${item.armorClass} Base AC` : 'Armor',
+      };
+    }
+    return null;
+  }
+
+  async function loadEquipmentItems() {
+    try {
+      await compendiumDb.ensureSrdBaseline();
+      const dbItems = await compendiumDb.items.toArray();
+      const mapped = dbItems.map(mapCompendiumItem).filter((x): x is CraftableEquipment => x !== null);
+      equipmentItems = mapped;
+      if (mapped.length > 0 && !selectedItem) {
+        selectedItem = mapped[0];
+      }
+    } catch (err) {
+      console.error('Failed loading craftable equipment from compendiumDb:', err);
+    }
+  }
 
   async function fetchEssences() {
     try {
@@ -65,6 +95,10 @@
 
   // Adjust slots when item changes
   $effect(() => {
+    if (!selectedItem) {
+      slottedEssenceIds = [];
+      return;
+    }
     const currentSlots = slottedEssenceIds;
     if (currentSlots.length !== selectedItem.max_sockets) {
       const newSlots: (string | null)[] = [];
@@ -181,6 +215,7 @@
   }
 
   async function handleCommitCrafting() {
+    if (!selectedItem) return;
     isSaving = true;
     feedbackMessage = null;
     try {
@@ -261,23 +296,29 @@
             <label for="crafting-equipment-select" class="text-xs font-bold text-slate-300 uppercase tracking-wider block mb-2">
               Select Base Equipment
             </label>
-            <select
-              id="crafting-equipment-select"
-              bind:value={selectedItem}
-              class="w-full bg-dark-900 border border-dark-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-100 focus:outline-none focus:border-amber-500"
-            >
-              {#each SAMPLE_ITEMS as item}
-                <option value={item}>
-                  {item.name} ({item.type === 'weapon' ? 'Weapon' : 'Armor'} &bull; {item.max_sockets} Sockets &bull; {item.base_ac_or_damage})
-                </option>
-              {/each}
-            </select>
+            {#if equipmentItems.length === 0}
+              <p class="text-xs text-slate-400 italic py-2">No craftable weapons or armor found in compendium.</p>
+            {:else}
+              <select
+                id="crafting-equipment-select"
+                bind:value={selectedItem}
+                class="w-full bg-dark-900 border border-dark-700 rounded-xl px-3 py-2 text-xs font-semibold text-slate-100 focus:outline-none focus:border-amber-500"
+              >
+                {#each equipmentItems as item}
+                  <option value={item}>
+                    {item.name} ({item.type === 'weapon' ? 'Weapon' : 'Armor'} &bull; {item.max_sockets} Sockets &bull; {item.base_ac_or_damage})
+                  </option>
+                {/each}
+              </select>
 
-            <div class="mt-3 flex items-center justify-between text-xs text-slate-400">
-              <span>Category: <strong class="text-slate-200 capitalize">{selectedItem.type}</strong></span>
-              <span>Capacity: <strong class="text-amber-400">{selectedItem.max_sockets} Sockets</strong></span>
-              <span>Base: <strong class="text-slate-200">{selectedItem.base_ac_or_damage}</strong></span>
-            </div>
+              {#if selectedItem}
+                <div class="mt-3 flex items-center justify-between text-xs text-slate-400">
+                  <span>Category: <strong class="text-slate-200 capitalize">{selectedItem.type}</strong></span>
+                  <span>Capacity: <strong class="text-amber-400">{selectedItem.max_sockets} Sockets</strong></span>
+                  <span>Base: <strong class="text-slate-200">{selectedItem.base_ac_or_damage}</strong></span>
+                </div>
+              {/if}
+            {/if}
           </div>
 
           <!-- Socket Slots -->
@@ -321,7 +362,7 @@
                             </span>
                           </div>
                           <p class="text-[10px] text-slate-400 mt-0.5">
-                            {#if selectedItem.type === 'weapon'}
+                            {#if selectedItem?.type === 'weapon'}
                               +{slotted.weapon_bonus_dice} {slotted.weapon_damage_type} Damage
                             {:else}
                               {slotted.armor_reduction_type === 'PB' ? 'PB' : 'Full'} {slotted.armor_damage_type} Reduction
@@ -405,7 +446,7 @@
                 <span class="text-[10px] font-bold text-amber-400 uppercase tracking-wider block">
                   Projected Infusion Bonuses
                 </span>
-                {#if selectedItem.type === 'weapon'}
+                {#if selectedItem?.type === 'weapon'}
                   {#each evaluation.projected_weapon_damage_bonuses as bonus}
                     <div class="text-slate-200 font-semibold flex items-center gap-1">
                       <Icons name="sword" size={12} class="text-amber-400" /> {bonus}
@@ -424,7 +465,7 @@
             <!-- Commit Button -->
             <button
               onclick={handleCommitCrafting}
-              disabled={isSaving || activeSlottedEssences.length === 0}
+              disabled={!selectedItem || isSaving || activeSlottedEssences.length === 0}
               class="w-full py-2.5 bg-amber-500 hover:bg-amber-400 active:bg-amber-600 disabled:opacity-50 text-black font-black uppercase tracking-wider text-xs rounded-xl transition-all shadow-lg shadow-amber-500/20 flex items-center justify-center gap-2"
             >
               {#if isSaving}

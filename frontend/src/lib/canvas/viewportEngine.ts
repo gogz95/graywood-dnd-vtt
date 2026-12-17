@@ -77,15 +77,17 @@ export function lockToOneInchScale(
   }
 
   // Fallback defaults for headless / test environments
-  let vp = currentVp;
+  let vp: { x: number; y: number; zoom: number } = currentVp ?? { x: 0, y: 0, zoom: 1.0 };
   let gSize = gridSize ?? 60;
-  if (!vp) {
+  if (!currentVp) {
     try {
       const { canvasStore } = require('../../stores/canvasStore.svelte');
-      vp = canvasStore.projectorViewport;
-      gSize = gridSize ?? canvasStore.gridSize ?? 60;
+      if (canvasStore?.projectorViewport) {
+        vp = canvasStore.projectorViewport;
+      }
+      gSize = gridSize ?? canvasStore?.gridSize ?? 60;
     } catch {
-      vp = { x: 0, y: 0, zoom: 1.0 };
+      // keep default vp
     }
   }
 

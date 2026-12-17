@@ -4,11 +4,6 @@
 import Dexie, { type Table } from 'dexie';
 import { compendiumDb } from './compendiumDb';
 
-// Headless Vitest / Node polyfill for Svelte 5 runes in .ts files
-if (typeof (globalThis as any).$state === 'undefined') {
-  (globalThis as any).$state = (v: any) => v;
-}
-
 export interface CoreSceneRecord {
   id: string;
   name: string;
@@ -130,6 +125,14 @@ export interface CompendiumSpellRecord {
   origin?: 'SRD-5.1' | 'USER_IMPORT';
 }
 
+export interface SceneFogRecord {
+  sceneId: string;
+  fogDataUrl: string;
+  width: number;
+  height: number;
+  updatedAt: number;
+}
+
 export class VttClientDatabase extends Dexie {
   scenes!: Table<CoreSceneRecord, string>;
   tokens!: Table<CoreTokenRecord, string>;
@@ -138,6 +141,7 @@ export class VttClientDatabase extends Dexie {
   items!: Table<CompendiumItemRecord, string>;
   spells!: Table<CompendiumSpellRecord, string>;
   rollableTables!: Table<RollableTable, string>;
+  scene_fog!: Table<SceneFogRecord, string>;
 
   constructor() {
     super('vtt_actors_database');
@@ -162,6 +166,17 @@ export class VttClientDatabase extends Dexie {
       spells: 'id, name, level, school, origin',
       rollableTables: 'id, name, formula'
     });
+
+    this.version(3).stores({
+      scenes: 'id, name, type',
+      tokens: 'id, sceneId, actorId',
+      actors: 'id, name, type, is_activated, [type+is_activated]',
+      encounters: 'id, sceneId, isActive',
+      items: 'id, name, type, rarity, origin',
+      spells: 'id, name, level, school, origin',
+      rollableTables: 'id, name, formula',
+      scene_fog: 'sceneId, updatedAt'
+    });
   }
 }
 
@@ -174,7 +189,7 @@ class InMemoryTable<T = any> {
   }
 
   async put(item: T, key?: string): Promise<string> {
-    const id = key ?? (item as any).id ?? `item-${Date.now()}`;
+    const id = key ?? (item as any).id ?? (item as any).sceneId ?? `item-${Date.now()}`;
     this.store.set(id, item);
     return id;
   }
@@ -221,6 +236,7 @@ function createInMemoryDatabase(): VttClientDatabase {
     items: new InMemoryTable<CompendiumItemRecord>(),
     spells: new InMemoryTable<CompendiumSpellRecord>(),
     rollableTables: new InMemoryTable<RollableTable>(),
+    scene_fog: new InMemoryTable<SceneFogRecord>(),
     isOpen: () => true,
     close: () => {},
     open: async () => {},

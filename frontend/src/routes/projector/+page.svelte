@@ -33,6 +33,7 @@
   import { curtainStore } from '../../lib/stores/curtainStore.svelte';
   import AtlasMapView from '../../lib/components/map/AtlasMapView.svelte';
   import { broadcaster, type HandoutPayload } from '../../lib/services/broadcaster';
+  import AddonSlotHost from '../../lib/components/system/AddonSlotHost.svelte';
 
   import type { ScreenRotation } from '../../lib/components/projector/TabletopCalibrationOverlay.svelte';
   import ProjectorCalibrationModal from '../../lib/components/navigation/ProjectorCalibrationModal.svelte';
@@ -41,7 +42,6 @@
   import Dice3DOverlay from '../../lib/components/dice/Dice3DOverlay.svelte';
   import { drawingStore } from '../../lib/stores/drawingStore.svelte';
   import { renderSharedDrawingsOnCanvas2D } from '../../lib/components/canvas/drawingRenderHelper';
-  import { spatialAudioEngine } from '../../lib/services/spatialAudioEngine.svelte';
   import { lockToOneInchScale } from '../../lib/canvas/viewportEngine';
   import {
     projectorSyncService,
@@ -49,21 +49,6 @@
     isTokenPlayerVisible,
     isTokenInUnexploredFog,
   } from '../../lib/canvas/ProjectorSyncService';
-
-  $effect(() => {
-    // Projector tracks the active player token position for positional audio
-    const players = canvasStore.tokens.filter((t) => t.isPlayer);
-    if (players.length > 0) {
-      const active = players.find((t) => t.id === canvasStore.activeTokenId) || players[0];
-      const gSize = canvasStore.gridSize || 60;
-      spatialAudioEngine.setListener(
-        (active.x + 0.5) * gSize,
-        (active.y + 0.5) * gSize,
-        gSize
-      );
-    }
-  });
-
 
   interface ProjectorPing {
     x: number;
@@ -1172,6 +1157,9 @@
 <!-- ── 3D Synchronized Tabletop Projector Dice Overlay ────────────────────── -->
 <Dice3DOverlay theme="gold" />
 
+
+<!-- ── Dynamic Addon Projector Overlays ────────────────────── -->
+<AddonSlotHost slot="projector_overlay" className="fixed inset-0 z-30 pointer-events-none" />
 
 <!-- ── DM Staging Curtain ("Blackout Veil" / Privacy Mode) Overlay ────────────────────── -->
 {#if projectorStore.isCurtained || curtainStore.active || isPreloadingMap}

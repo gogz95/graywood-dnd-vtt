@@ -70,6 +70,7 @@ export class DrawingEngine {
 
   private polygonVertices: { x: number; y: number }[] = [];
   private lastClickTime: number = 0;
+  private isSpacePressed: boolean = false;
 
   private abortController: AbortController = new AbortController();
 
@@ -160,6 +161,30 @@ export class DrawingEngine {
       (e: PointerEvent) => this.handlePointerUp(e),
       { signal }
     );
+
+    window.addEventListener(
+      'keydown',
+      (e: KeyboardEvent) => {
+        if (e.code === 'Space') this.isSpacePressed = true;
+      },
+      { signal }
+    );
+
+    window.addEventListener(
+      'keyup',
+      (e: KeyboardEvent) => {
+        if (e.code === 'Space') this.isSpacePressed = false;
+      },
+      { signal }
+    );
+
+    window.addEventListener(
+      'blur',
+      () => {
+        this.isSpacePressed = false;
+      },
+      { signal }
+    );
   }
 
   /**
@@ -187,7 +212,7 @@ export class DrawingEngine {
 
   private handlePointerDown(e: PointerEvent): void {
     // Left-click only (button === 0). Middle/right/space are preserved for camera pan.
-    if (e.button !== 0 || e.spaceKey) return;
+    if (e.button !== 0 || this.isSpacePressed) return;
     if (this.activeTool === 'select') return;
 
     const world = this.screenToWorld(e.clientX, e.clientY);

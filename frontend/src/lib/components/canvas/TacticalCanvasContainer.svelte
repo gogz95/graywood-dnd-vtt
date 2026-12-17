@@ -50,13 +50,13 @@
   import { projectorStore } from '../../stores/projectorStore.svelte';
   import { pushMapToBattlemat } from '../../services/mapDispatchService';
   import { mapsDb } from '../../db/mapsDb';
-  import { WeatherCanvasRenderer } from '../../canvas/weatherCanvasRenderer';
-  import SceneEnvironmentWidget from '../dm/SceneEnvironmentWidget.svelte';
-  import type { WeatherType } from '../../types/maps';
   import { broadcastPingPoint } from './PingLayer.svelte';
   import { VideoBackgroundRenderer } from '../../canvas/VideoBackgroundRenderer';
   import { handleTokenElevationWheel } from '../../canvas/interaction/tokenPointerHandler';
   import { calculateDropShadowParams, getElevationBadge } from '../../canvas/elevationEngine';
+  import { pluginHost } from '../../services/pluginHost.svelte';
+  import type { CanvasPassStage } from '../../types/plugin';
+  import AddonSlotHost from '../system/AddonSlotHost.svelte';
 
 
   export interface MapToken {
@@ -84,8 +84,6 @@
   // ── Canvas refs & context ──────────────────────────────────────────────────
   let canvasEl = $state<HTMLCanvasElement | null>(null);
   let ctx: CanvasRenderingContext2D | null = null;
-  let weatherCanvasEl = $state<HTMLCanvasElement | null>(null);
-  let weatherRenderer: WeatherCanvasRenderer | null = null;
   let ingestionWorker: Worker | null = null;
   let heightmapWorker: Worker | null = null;
 
@@ -244,6 +242,33 @@
   // ── Render loop ────────────────────────────────────────────────────────────
   let rafId = 0;
 
+  function runCanvasPasses(
+    stage: CanvasPassStage,
+    renderCtx: CanvasRenderingContext2D,
+    w: number,
+    h: number,
+    timeMs: number
+  ) {
+    const passes = pluginHost.getCanvasPasses(stage);
+    if (passes.length === 0) return;
+    const frameState = {
+      ctx: renderCtx,
+      viewport: { x: vpX, y: vpY, zoom: vpZoom },
+      canvasWidth: w,
+      canvasHeight: h,
+      gridSize,
+      isDm: true,
+      timeMs,
+    };
+    for (let i = 0; i < passes.length; i++) {
+      try {
+        passes[i].render(frameState);
+      } catch (err) {
+        console.warn(`[TacticalCanvas] Addon pass "${passes[i].id}" error:`, err);
+      }
+    }
+  }
+
   function render() {
     if (!ctx || !canvasEl) return;
     const renderCtx = ctx;
@@ -310,7 +335,11 @@
       timeMs: performance.now(),
     };
 
+    runCanvasPasses('pre_grid', renderCtx, w, h, layerRenderContext.timeMs);
+
     executeLayerStackRender(layerRenderContext, () => {
+      runCanvasPasses('post_grid', renderCtx, w, h, layerRenderContext.timeMs);
+
       // Watabou City Districts, Walls & Parcels
       if (cityMap) {
         renderWatabouDistricts(renderCtx, cityMap, selectedParcel?.id, vpZoom);
@@ -546,6 +575,10 @@
 
         drawToken(renderCtx, tok);
       }
+
+      runCanvasPasses('post_tokens', renderCtx, w, h, layerRenderContext.timeMs);
+      runCanvasPasses('dm_only', renderCtx, w, h, layerRenderContext.timeMs);
+      runCanvasPasses('overlay_fx', renderCtx, w, h, layerRenderContext.timeMs);
     });
 
     renderCtx.restore();
@@ -712,17 +745,6 @@
       canvasEl.width  = w;
       canvasEl.height = h;
     }
-    if (weatherCanvasEl && (weatherCanvasEl.width !== w || weatherCanvasEl.height !== h)) {
-      weatherCanvasEl.width = w;
-      weatherCanvasEl.height = h;
-    }
-  }
-
-  function handleWeatherChangedEvent(e: Event) {
-    const detail = (e as CustomEvent<{ type: WeatherType; intensity: number }>).detail;
-    if (detail && weatherRenderer) {
-      weatherRenderer.setWeatherPreset(detail.type, detail.intensity);
-    }
   }
 
   // ── Event handlers ─────────────────────────────────────────────────────────
@@ -744,7 +766,9 @@
     e.preventDefault();
     const { wx, wy } = screenToWorld(e.clientX, e.clientY);
     const factor = e.deltaY < 0 ? 1.1 : 0.9;
-    vpZoom = Math.max(0.25, Math.min(4, vpZoom * factor));
+    const nextZoom = Math.max(0.25, Math.min(4, vpZoom * factor));
+    if (!Number.isFinite(nextZoom) || nextZoom <= 0) return;
+    vpZoom = nextZoom;
     // Zoom toward cursor
     vpX = e.clientX - canvasEl!.getBoundingClientRect().left - wx * vpZoom;
     vpY = e.clientY - canvasEl!.getBoundingClientRect().top  - wy * vpZoom;
@@ -1240,16 +1264,33 @@
   function spawnToken() {
     if (!spawnName.trim()) return;
     const id = `tok-${Date.now()}`;
-    tokens = [...tokens, {
+    const newTok: MapToken = {
       id, name: spawnName.trim(), x: spawnGx, y: spawnGy,
       color: spawnColor, isPlayer: spawnIsPlayer, hp: spawnHp, maxHp: spawnHp,
-    }];
+    };
+    tokens = [...tokens, newTok];
+    canvasStore.addToken({
+      id,
+      name: newTok.name,
+      x: newTok.x,
+      y: newTok.y,
+      color: newTok.color,
+      isPlayer: newTok.isPlayer,
+      hp: newTok.hp,
+      maxHp: newTok.maxHp,
+      isVisible: true,
+      conditions: [],
+      isOrbSealed: false,
+      sizeInCells: 1,
+      sightRadiusFeet: 30,
+    });
     showSpawnPanel = false;
     spawnName = '';
   }
 
   function removeToken(id: string) {
     tokens = tokens.filter(t => t.id !== id);
+    canvasStore.removeToken(id);
     globalSpatialIndex.remove(id);
   }
 
@@ -1520,9 +1561,6 @@
     syncCanvasSize();
     resizeObserver = new ResizeObserver(() => { syncCanvasSize(); });
     resizeObserver.observe(canvasEl.parentElement!);
-    if (weatherCanvasEl) {
-      weatherRenderer = new WeatherCanvasRenderer(weatherCanvasEl);
-    }
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     reloadTacticalMapsList();
@@ -1540,7 +1578,6 @@
   onDestroy(() => {
     cancelAnimationFrame(rafId);
     resizeObserver?.disconnect();
-    weatherRenderer?.destroy();
     window.removeEventListener('keydown', handleKeyDown);
     window.removeEventListener('keyup', handleKeyUp);
     window.removeEventListener('mousemove', handleWindowMouseMove);
@@ -1549,7 +1586,6 @@
     window.removeEventListener('vtt:campaign-assets-refreshed', reloadTacticalMapsList);
     window.removeEventListener('vtt:load-battle-map', handleBattleMapEvent);
     window.removeEventListener('vtt:spawn-token', handleSpawnTokenEvent);
-    window.removeEventListener('vtt:weather-changed', handleWeatherChangedEvent);
     window.removeEventListener('vtt:toggle-fog-tool', handleToggleFogTool);
     window.removeEventListener('vtt:context-tool', handleContextTool);
     window.removeEventListener('vtt:open-grid-calibration', handleOpenGridCalibration);
@@ -1795,6 +1831,8 @@
       </div>
     {/if}
 
+    <AddonSlotHost slot="canvas_toolbar" className="flex items-center gap-1" />
+
     <div class="flex-1"></div>
     <span class="text-[10px] text-slate-600">Space+drag or middle-click to pan · Scroll to zoom</span>
   </div>
@@ -1879,18 +1917,10 @@
         onmouseleave={() => { hoveredCell = null; if (!isPanning) handleMouseUp(new MouseEvent('mouseup')); }}
       ></canvas>
 
-      <!-- Weather Particle FX Canvas Layer -->
-      <canvas
-        bind:this={weatherCanvasEl}
-        class="absolute inset-0 pointer-events-none touch-none select-none z-10"
-      ></canvas>
-
       <!-- Full-Screen Floating HUD Layer Wrapper (strictly pointer-events: none) -->
       <div class="hud-overlay-wrapper absolute inset-0 pointer-events-none overflow-hidden z-20" aria-label="Tactical HUD Layer">
-        <!-- Top-Right Floating Scene Weather & Environment Widget -->
-        <div class="absolute top-3 right-4 z-20 pointer-events-auto">
-          <SceneEnvironmentWidget />
-        </div>
+        <!-- Dynamic Addon Canvas Overlays (e.g., Weather & Environment) -->
+        <AddonSlotHost slot="canvas_overlay" className="absolute inset-0 pointer-events-none z-20" itemClass="contents" />
 
         <!-- Floating Vector Drawing Toolbar (pointer-events: auto) -->
         <div

@@ -15,7 +15,6 @@
   import LoreWikiView from '../lib/components/lore/LoreWikiView.svelte';
   import HandoutStudioView from '../lib/components/handouts/HandoutStudioView.svelte';
   import PlayerHandoutModal from '../lib/components/handouts/PlayerHandoutModal.svelte';
-  import SoundboardDrawer from '../lib/components/audio/SoundboardDrawer.svelte';
   import SettingsModal from '../lib/components/settings/SettingsModal.svelte';
   import FirstRunWizardModal from '../lib/components/modals/FirstRunWizardModal.svelte';
   import BestiaryDrawer from '../lib/components/bestiary/BestiaryDrawer.svelte';
@@ -49,6 +48,8 @@
   import { hotkeyManager } from '../lib/services/hotkeyManager';
   import { projectorStore } from '../lib/stores/projectorStore.svelte';
   import { canvasStore } from '../stores/canvasStore.svelte';
+  import { pluginHost } from '../lib/services/pluginHost.svelte';
+  import AddonSlotHost from '../lib/components/system/AddonSlotHost.svelte';
 
   // Aleamos Downtime, Logistics & Crafting
   import AlchemyWorkbench from '../lib/components/crafting/AlchemyWorkbench.svelte';
@@ -78,7 +79,7 @@
   import { registerGlobalDropZone } from '../lib/utils/assetDrop';
 
   // ── State ──────────────────────────────────────────────────────────────────
-  let activeTab = $state<DmTab>('party');
+  let activeTab = $state<DmTab>(pluginHost.isBarebonesMode ? 'battlemat' : 'party');
   let dmMapMode = $state<'tactical' | 'atlas'>('tactical');
   let campaignName = $state(typeof localStorage !== 'undefined' ? localStorage.getItem('vtt_campaign_name') || 'My 5e Campaign' : 'My 5e Campaign');
 
@@ -147,9 +148,6 @@
       if (detail?.tab) {
         activeTab = detail.tab;
       }
-    };
-    const handleToggleAudio = () => {
-      floatingWindowsStore.open('audio');
     };
 
     const handleOpenIngest = () => {
@@ -245,7 +243,6 @@
     const unbindHotkeys = hotkeyManager.init();
 
     window.addEventListener('vtt:switch-tab', handleSwitchTab);
-    window.addEventListener('vtt:toggle-audio', handleToggleAudio);
     window.addEventListener('vtt:open-ingest-modal', handleOpenIngest);
 
     const handleOpenImportExport = () => {
@@ -357,7 +354,6 @@
       dropCleanup?.();
       unbindHotkeys();
       window.removeEventListener('vtt:switch-tab', handleSwitchTab);
-      window.removeEventListener('vtt:toggle-audio', handleToggleAudio);
       window.removeEventListener('vtt:open-ingest-modal', handleOpenIngest);
       window.removeEventListener('vtt:open-import-export', handleOpenImportExport);
       window.removeEventListener('vtt:open-generator-hub', handleOpenGeneratorHub);
@@ -448,35 +444,40 @@
 
   </div>
 
-  <!-- Global Non-Blocking Floating Panels, Modals, and Overlays -->
-  <SoundboardDrawer bind:isOpen={uiStore.isSoundboardOpen} />
-  <BestiaryDrawer bind:isOpen={isBestiaryOpen} />
+  {#if !pluginHost.isBarebonesMode}
+    <!-- Global Non-Blocking Floating Panels, Modals, and Overlays -->
+    <BestiaryDrawer bind:isOpen={isBestiaryOpen} />
+  {/if}
   <SettingsModal bind:isOpen={uiStore.isSettingsOpen} />
   <PlayerCompanionPortalModal bind:isOpen={isPlayerPortalOpen} />
   <PairingModal bind:isOpen={isPairingModalOpen} />
   <JoinQrModal bind:isOpen={isPairingModalOpen} />
   <PlayerHandoutModal />
 
-  <FloatingPanel id="sources" title="Local Source Engine & Rulebook Explorer" icon="📚">
-    <SourceExplorerDrawer />
-  </FloatingPanel>
+  {#if !pluginHost.isBarebonesMode}
+    <FloatingPanel id="sources" title="Local Source Engine & Rulebook Explorer" icon="📚">
+      <SourceExplorerDrawer />
+    </FloatingPanel>
 
-  <FloatingPanel id="copilot" title="AI DM Co-Pilot Terminal" icon="🤖">
-    <DualChatPanel initialMode="copilot" />
-  </FloatingPanel>
+    <FloatingPanel id="copilot" title="AI DM Co-Pilot Terminal" icon="🤖">
+      <DualChatPanel initialMode="copilot" />
+    </FloatingPanel>
 
-  <FloatingPanel id="archivist" title="Rules Archivist (SRD & Lore RAG)" icon="📖">
-    <DualChatPanel initialMode="archivist" />
-  </FloatingPanel>
+    <FloatingPanel id="archivist" title="Rules Archivist (SRD & Lore RAG)" icon="📖">
+      <DualChatPanel initialMode="archivist" />
+    </FloatingPanel>
+  {/if}
 
   <!-- Interactive Session Chat & Universal Dice Drawer -->
   <ChatDrawer isDm={true} userName="Dungeon Master" playerName="DM" />
 
-  <!-- Persistent Macro & Quick-Action Hotbar -->
-  <ActionHotbar />
+  {#if !pluginHost.isBarebonesMode}
+    <!-- Persistent Macro & Quick-Action Hotbar -->
+    <ActionHotbar />
 
-  <!-- Global Physical Tabletop Dice Manual Input Modal -->
-  <PhysicalDicePromptModal />
+    <!-- Global Physical Tabletop Dice Manual Input Modal -->
+    <PhysicalDicePromptModal />
+  {/if}
 
   <!-- Global Tactical Command Palette (Ctrl+K) -->
   <CommandPalette bind:isOpen={isCommandPaletteOpen} />
@@ -484,17 +485,19 @@
   <!-- Tactical DM Cheat Sheet & Shortcuts Modal (F1 / ?) -->
   <HotkeysModal bind:isOpen={isCheatSheetOpen} />
 
-  <!-- Procedural 5e NPC Generator & Markov Name Engine Modal (Ctrl+Shift+N) -->
-  <NpcGeneratorModal bind:isOpen={isNpcGeneratorOpen} />
+  {#if !pluginHost.isBarebonesMode}
+    <!-- Procedural 5e NPC Generator & Markov Name Engine Modal (Ctrl+Shift+N) -->
+    <NpcGeneratorModal bind:isOpen={isNpcGeneratorOpen} />
 
-  <!-- Procedural Merchant Marketplace & Transaction Drawer (Ctrl+Shift+M) -->
-  <MerchantShopModal bind:isOpen={isMerchantShopOpen} />
+    <!-- Procedural Merchant Marketplace & Transaction Drawer (Ctrl+Shift+M) -->
+    <MerchantShopModal bind:isOpen={isMerchantShopOpen} />
 
-  <!-- Campaign Calendar & Timeline Engine Modal (Ctrl+Shift+C) -->
-  <CalendarTimelineModal bind:isOpen={isCalendarModalOpen} />
+    <!-- Campaign Calendar & Timeline Engine Modal (Ctrl+Shift+C) -->
+    <CalendarTimelineModal bind:isOpen={isCalendarModalOpen} />
 
-  <!-- Quest DAG Dependency Tracker Modal (Ctrl+Shift+Q) -->
-  <QuestTrackerModal bind:isOpen={isQuestTrackerOpen} />
+    <!-- Quest DAG Dependency Tracker Modal (Ctrl+Shift+Q) -->
+    <QuestTrackerModal bind:isOpen={isQuestTrackerOpen} />
+  {/if}
 
   <!-- Initial Setup Wizard Modal -->
   <FirstRunWizardModal />
@@ -508,30 +511,22 @@
   <!-- Campaign Vault & Ecosystem Migrations Modal -->
   <ImportExportModal bind:isOpen={isImportExportOpen} />
 
-  <!-- Sandboxed Procedural Map Generator Hub Modal -->
-  <GeneratorHubModal bind:isOpen={isGeneratorHubOpen} />
+  {#if !pluginHost.isBarebonesMode}
+    <!-- Sandboxed Procedural Map Generator Hub Modal -->
+    <GeneratorHubModal bind:isOpen={isGeneratorHubOpen} />
 
-  <!-- Universal Multi-Category Asset Ingestion Pipeline Modal -->
-  <UniversalIngestModal bind:isOpen={ingestPipelineStore.isModalOpen} />
+    <!-- Universal Multi-Category Asset Ingestion Pipeline Modal -->
+    <UniversalIngestModal bind:isOpen={ingestPipelineStore.isModalOpen} />
 
-  <!-- Floating Detachable Bestiary HUD Window -->
-  <FloatingBestiaryWindow onDock={() => (isBestiaryOpen = true)} />
+    <!-- Floating Detachable Bestiary HUD Window -->
+    <FloatingBestiaryWindow onDock={() => (isBestiaryOpen = true)} />
+  {/if}
 
   <!-- Campaign Image Browser Drawer (Maps, Tokens, Props, Handouts) -->
   <ImageBrowserDrawer
     bind:isOpen={assetBrowserStore.isOpen}
     onClose={() => assetBrowserStore.close()}
   />
-
-  <!-- ═════════════════════════════════════════════════════════════════════════
-       GLOBAL INGESTION NOTIFICATION TOAST
-  ══════════════════════════════════════════════════════════════════════════ -->
-  {#if quickIngestToast}
-    <div class="fixed bottom-6 right-6 z-50 px-4 py-2.5 bg-emerald-950/90 border border-emerald-600 text-emerald-200 text-xs font-bold rounded-xl shadow-2xl flex items-center gap-2 animate-bounce">
-      <span>⚡</span>
-      <span>{quickIngestToast}</span>
-    </div>
-  {/if}
 
   <!-- ═════════════════════════════════════════════════════════════════════════
        COMPENDIUM BROWSER SLIDE-OUT TRAY (Ctrl+B)
@@ -638,7 +633,13 @@
     </aside>
   {/if}
 
-  <!-- 3D Physics Synchronized Dice Overlay -->
-  <Dice3DOverlay theme="gemstone" />
+  <!-- Dynamic Addon HUD Dock & Modals -->
+  <AddonSlotHost slot="hud_dock" className="fixed bottom-4 left-16 z-30 flex items-center gap-2 pointer-events-auto" />
+  <AddonSlotHost slot="modal" />
+
+  {#if !pluginHost.isBarebonesMode}
+    <!-- 3D Physics Synchronized Dice Overlay -->
+    <Dice3DOverlay theme="gemstone" />
+  {/if}
 </div>
 

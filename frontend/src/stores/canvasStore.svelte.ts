@@ -25,6 +25,7 @@ export interface CanvasToken {
   sizeInCells: number; // default 1
   sightRadiusFeet: number; // default 30 (6 cells)
   elevation?: number; // altitude in feet (default 0)
+  meta?: Record<string, unknown>;
 }
 
 
@@ -131,10 +132,23 @@ export interface BattleMatState {
   effects?: VisualEffectOverlay[];
   overheadTiles?: OverheadTile[];
   triggerZones?: TriggerZone[];
+  addonState?: Record<string, unknown>;
 }
 
 const STORAGE_KEY = 'vtt_battlemat_state';
 const BROADCAST_CHANNEL_NAME = 'dnd_battlemat_sync';
+
+function sanitizeViewport(
+  vp: Partial<ViewportTransform> | null | undefined,
+  fallback: ViewportTransform
+): ViewportTransform {
+  if (!vp || typeof vp !== 'object') return { ...fallback };
+  const x = typeof vp.x === 'number' && Number.isFinite(vp.x) ? vp.x : fallback.x;
+  const y = typeof vp.y === 'number' && Number.isFinite(vp.y) ? vp.y : fallback.y;
+  const rawZoom = typeof vp.zoom === 'number' && Number.isFinite(vp.zoom) ? vp.zoom : fallback.zoom;
+  const zoom = Math.max(0.05, Math.min(20, rawZoom));
+  return { x, y, zoom };
+}
 
 function loadInitialState(): BattleMatState {
   const fallback: BattleMatState = {
@@ -160,6 +174,7 @@ function loadInitialState(): BattleMatState {
     effects: [],
     overheadTiles: [],
     triggerZones: [],
+    addonState: {},
   };
 
   if (typeof localStorage === 'undefined') return fallback;
@@ -199,9 +214,12 @@ class CanvasStoreClass {
   triggerZones = $state<TriggerZone[]>([]);
   /** Imported point-light emitters from UVTT/map files. Fed directly into renderDynamicLighting. */
   sceneLights = $state<VisionSource[]>([]);
+  addonState = $state<Record<string, unknown>>({});
 
   private channel: BroadcastChannel | null = null;
   private isBroadcasting = false;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastViewportPersistAt = 0;
 
   /**
    * Optional interceptor installed by /projector: when set, remote VIEWPORT_DM
@@ -231,7 +249,7 @@ class CanvasStoreClass {
     this.effects = initial.effects || [];
     this.overheadTiles = initial.overheadTiles || [];
     this.triggerZones = initial.triggerZones || [];
-
+    this.addonState = initial.addonState || {};
 
     if (typeof window !== 'undefined') {
       if ('BroadcastChannel' in window) {
@@ -241,6 +259,16 @@ class CanvasStoreClass {
           this.handleRemoteMessage(event.data);
         };
       }
+
+      const flushPendingPersist = () => {
+        if (this.persistTimer) {
+          clearTimeout(this.persistTimer);
+          this.persistTimer = null;
+          this.persist();
+        }
+      };
+      window.addEventListener('pagehide', flushPendingPersist);
+      window.addEventListener('beforeunload', flushPendingPersist);
 
       window.addEventListener('vtt:black-orb-toggle', ((event: CustomEvent) => {
         if (event.detail?.character_id) {
@@ -263,12 +291,31 @@ class CanvasStoreClass {
         cleanPayload = JSON.parse(JSON.stringify(payload));
       }
       this.channel.postMessage({ type, payload: cleanPayload, timestamp: Date.now() });
-      this.persist();
+      if (type === 'VIEWPORT_DM' || type === 'VIEWPORT_PROJECTOR') {
+        this.scheduleViewportPersist();
+      } else {
+        this.persist();
+      }
     } catch (err) {
       console.warn('Failed to broadcast battlemat message:', err);
     } finally {
       this.isBroadcasting = false;
     }
+  }
+
+  private scheduleViewportPersist() {
+    const now = Date.now();
+    if (now - this.lastViewportPersistAt >= 200) {
+      this.lastViewportPersistAt = now;
+      this.persist();
+      return;
+    }
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.lastViewportPersistAt = Date.now();
+      this.persist();
+    }, 200);
   }
 
   private persist() {
@@ -294,6 +341,7 @@ class CanvasStoreClass {
         effects: this.effects,
         overheadTiles: this.overheadTiles,
         triggerZones: this.triggerZones,
+        addonState: this.addonState,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
     } catch {
@@ -311,18 +359,20 @@ class CanvasStoreClass {
       case 'TOKEN_UPDATE':
         this.tokens = this.tokens.map(t => t.id === payload.id ? { ...t, ...payload } : t);
         break;
-      case 'VIEWPORT_DM':
-        this.dmViewport = payload;
+      case 'VIEWPORT_DM': {
+        const safe = sanitizeViewport(payload, this.dmViewport);
+        this.dmViewport = safe;
         if (this.remoteViewportHandler) {
-          this.remoteViewportHandler(payload);
+          this.remoteViewportHandler(safe);
           break;
         }
         if (!this.lockProjectorPan) {
-          this.projectorViewport = { ...payload };
+          this.projectorViewport = { ...safe };
         }
         break;
+      }
       case 'VIEWPORT_PROJECTOR':
-        this.projectorViewport = payload;
+        this.projectorViewport = sanitizeViewport(payload, this.projectorViewport);
         break;
       case 'LOCK_PROJECTOR_PAN':
         this.lockProjectorPan = payload;
@@ -365,7 +415,32 @@ class CanvasStoreClass {
         this.triggerZones = this.triggerZones.map(z => z.id === payload.id ? { ...z, ...payload } : z);
         break;
       case 'FULL_STATE_SYNC':
-        Object.assign(this, payload);
+        if (payload && typeof payload === 'object') {
+          if (typeof payload.mapImageUrl === 'string') this.mapImageUrl = payload.mapImageUrl;
+          if (typeof payload.mapWidth === 'number' && Number.isFinite(payload.mapWidth)) this.mapWidth = payload.mapWidth;
+          if (typeof payload.mapHeight === 'number' && Number.isFinite(payload.mapHeight)) this.mapHeight = payload.mapHeight;
+          if (typeof payload.gridSize === 'number' && Number.isFinite(payload.gridSize)) {
+            this.gridSize = Math.max(10, Math.min(400, payload.gridSize));
+          }
+          if (typeof payload.gridOpacity === 'number' && Number.isFinite(payload.gridOpacity)) {
+            this.gridOpacity = Math.max(0, Math.min(1, payload.gridOpacity));
+          }
+          if (typeof payload.gridColor === 'string') this.gridColor = payload.gridColor;
+          if (Array.isArray(payload.tokens)) this.tokens = payload.tokens;
+          if (Array.isArray(payload.walls)) this.walls = payload.walls;
+          if (Array.isArray(payload.doors)) this.doors = payload.doors;
+          if (Array.isArray(payload.fogExplored)) this.fogExplored = payload.fogExplored;
+          if (typeof payload.dynamicLightingEnabled === 'boolean') this.dynamicLightingEnabled = payload.dynamicLightingEnabled;
+          if (typeof payload.wallVisibilityEnabled === 'boolean') this.wallVisibilityEnabled = payload.wallVisibilityEnabled;
+          if (payload.dmViewport) this.dmViewport = sanitizeViewport(payload.dmViewport, this.dmViewport);
+          if (payload.projectorViewport) this.projectorViewport = sanitizeViewport(payload.projectorViewport, this.projectorViewport);
+          if (payload.addonState && typeof payload.addonState === 'object') this.addonState = payload.addonState;
+        }
+        break;
+      case 'ADDON_STATE_PATCH':
+        if (payload?.addonId && typeof payload.addonId === 'string') {
+          this.addonState = { ...this.addonState, [payload.addonId]: payload.state };
+        }
         break;
     }
   }
@@ -384,10 +459,14 @@ class CanvasStoreClass {
 
   removeToken(id: string) {
     this.tokens = this.tokens.filter(t => t.id !== id);
+    if (this.activeTokenId === id) {
+      this.activeTokenId = null;
+    }
     this.broadcast('TOKENS_SYNC', this.tokens);
   }
 
   moveToken(id: string, gx: number, gy: number) {
+    if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
     this.tokens = this.tokens.map(t => {
       if (t.id === id) {
         return { ...t, x: gx, y: gy };
@@ -398,24 +477,7 @@ class CanvasStoreClass {
     // Mark surrounding cells as explored
     this.exploreAround(gx, gy, 4);
 
-    const cleanTokens = this.tokens.map(t => ({
-      id: t.id,
-      name: t.name,
-      x: t.x,
-      y: t.y,
-      color: t.color,
-      isPlayer: t.isPlayer,
-      hp: t.hp,
-      maxHp: t.maxHp,
-      tempHp: t.tempHp,
-      ac: t.ac,
-      isVisible: t.isVisible,
-      conditions: [...(t.conditions || [])],
-      isOrbSealed: t.isOrbSealed,
-      sizeInCells: t.sizeInCells,
-      sightRadiusFeet: t.sightRadiusFeet,
-    }));
-    this.broadcast('TOKENS_SYNC', cleanTokens);
+    this.broadcast('TOKENS_SYNC', $state.snapshot(this.tokens));
   }
 
   updateToken(id: string, patch: Partial<CanvasToken>) {
@@ -470,16 +532,27 @@ class CanvasStoreClass {
   }
 
   setDmViewport(vp: ViewportTransform) {
-    this.dmViewport = vp;
+    const safe = sanitizeViewport(vp, this.dmViewport);
+    this.dmViewport = safe;
     if (!this.lockProjectorPan) {
-      this.projectorViewport = { ...vp };
+      this.projectorViewport = { ...safe };
     }
-    this.broadcast('VIEWPORT_DM', vp);
+    this.broadcast('VIEWPORT_DM', safe);
   }
 
   setProjectorViewport(vp: ViewportTransform) {
-    this.projectorViewport = vp;
-    this.broadcast('VIEWPORT_PROJECTOR', vp);
+    const safe = sanitizeViewport(vp, this.projectorViewport);
+    this.projectorViewport = safe;
+    this.broadcast('VIEWPORT_PROJECTOR', safe);
+  }
+
+  getAddonState<T = unknown>(addonId: string): T | undefined {
+    return this.addonState[addonId] as T | undefined;
+  }
+
+  setAddonState<T = unknown>(addonId: string, state: T) {
+    this.addonState = { ...this.addonState, [addonId]: state };
+    this.broadcast('ADDON_STATE_PATCH', { addonId, state });
   }
 
   toggleLockProjectorPan() {
@@ -644,7 +717,8 @@ class CanvasStoreClass {
   }
 
   setGridSize(size: number) {
-    this.gridSize = Math.max(10, Math.min(200, size));
+    if (!Number.isFinite(size)) return;
+    this.gridSize = Math.max(10, Math.min(400, size));
     this.broadcast('FULL_STATE_SYNC', { gridSize: this.gridSize });
   }
 
@@ -654,6 +728,7 @@ class CanvasStoreClass {
   }
 
   setGridOpacity(opacity: number) {
+    if (!Number.isFinite(opacity)) return;
     this.gridOpacity = Math.max(0, Math.min(1, opacity));
     this.broadcast('FULL_STATE_SYNC', { gridOpacity: this.gridOpacity });
   }

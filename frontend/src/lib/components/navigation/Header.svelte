@@ -9,25 +9,7 @@
   import { curtainStore } from '../../stores/curtainStore.svelte';
   import { canvasStore } from '../../../stores/canvasStore.svelte';
   import { broadcaster } from '../../services/broadcaster';
-  import { pluginHost, type ActiveSlotBinding } from '../../services/pluginHost.svelte';
-  import type { Action } from 'svelte/action';
-
-  let headerActions = $derived(pluginHost.getSlotBindings('header_action'));
-
-  const mountPluginSlot: Action<HTMLElement, ActiveSlotBinding> = (node, binding) => {
-    let instance: { destroy?: () => void } | void;
-
-    $effect(() => {
-      node.innerHTML = '';
-      instance = binding.mount(node, pluginHost.getContext());
-      return () => {
-        if (instance && typeof instance.destroy === 'function') {
-          instance.destroy();
-        }
-        node.innerHTML = '';
-      };
-    });
-  };
+  import AddonSlotHost from '../system/AddonSlotHost.svelte';
 
   let {
     campaignName = 'Default Campaign',
@@ -64,11 +46,12 @@
     isCastMenuOpen = false;
     const promptTitle = prompt('Handout Title / Name:');
     if (!promptTitle) return;
-    const promptUrl = prompt('Image / Handout URL (or leave blank for demo scroll):');
+    const promptUrl = prompt('Image / Handout URL:')?.trim();
+    if (!promptUrl) return;
     broadcaster.showHandout({
       mediaId: `cast-${Date.now()}`,
       title: promptTitle,
-      url: promptUrl || 'https://images.unsplash.com/photo-1579783902614-a3fb3927b675?auto=format&fit=crop&w=1200&q=80',
+      url: promptUrl,
       caption: 'Cast to Player & Projector Screen from DM Workstation',
     });
   }
@@ -144,13 +127,7 @@
   ══════════════════════════════════════════════════════════════════════════ -->
   <div class="flex items-center gap-1.5 shrink-0 relative">
     <!-- Dynamic Plugin Header Actions -->
-    {#each headerActions as action (action.pluginId + action.title)}
-      <div
-        class="flex items-center"
-        title={action.title}
-        use:mountPluginSlot={action}
-      ></div>
-    {/each}
+    <AddonSlotHost slot="header_action" className="flex items-center gap-1.5" itemClass="flex items-center" />
 
     <!-- Compact Projector / Cast Dropdown Menu (Part 1.2) -->
     <div class="relative">

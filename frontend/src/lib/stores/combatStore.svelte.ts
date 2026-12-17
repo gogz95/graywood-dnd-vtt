@@ -117,23 +117,20 @@ class CombatStore {
   nextTurn() {
     if (this.combatants.length === 0) return;
 
-    let next = this.turnIndex + 1;
-    if (next >= this.combatants.length) {
-      next = 0;
-      this.round += 1;
-    }
-
-    this.turnIndex = next;
-
-    // Skip defeated combatants automatically if possible
-    if (this.combatants[this.turnIndex]?.isDefeated) {
-      const activeRemaining = this.combatants.some((c) => !c.isDefeated);
-      if (activeRemaining) {
-        this.nextTurn();
-        return;
+    const total = this.combatants.length;
+    let next = this.turnIndex;
+    for (let step = 0; step < total; step++) {
+      next += 1;
+      if (next >= total) {
+        next = 0;
+        this.round += 1;
+      }
+      if (!this.combatants[next]?.isDefeated) {
+        break;
       }
     }
 
+    this.turnIndex = Math.max(0, Math.min(total - 1, next));
     this.broadcastCombat();
   }
 
@@ -150,17 +147,19 @@ class CombatStore {
       }
     }
 
-    this.turnIndex = prev;
+    this.turnIndex = Math.max(0, Math.min(this.combatants.length - 1, prev));
     this.broadcastCombat();
   }
 
   setInitiative(tokenId: string, score: number) {
+    if (!Number.isFinite(score)) return;
     const target = this.combatants.find((c) => c.tokenId === tokenId);
     if (target) {
       target.initiative = score;
       const current = this.combatants.slice();
       this.sortCombatants(current);
       this.combatants = current;
+      this.turnIndex = Math.max(0, Math.min(this.combatants.length - 1, this.turnIndex));
       this.broadcastCombat();
     }
   }

@@ -316,7 +316,7 @@ export async function loadEncounter(
 
     // 9. Trigger Audio Ambience (Forest wind + low tension drone)
     try {
-      audioEngine.playSfx('sfx-wind');
+      audioEngine.triggerSfx('sfx-wind');
     } catch {}
 
     // 10. Switch Tab to Tactical Battlemat

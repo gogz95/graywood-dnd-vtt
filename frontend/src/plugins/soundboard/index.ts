@@ -1,6 +1,9 @@
 import { mount, unmount } from 'svelte';
 import type { PluginContext, VttPlugin } from '$lib/types/plugin';
 import SoundboardDrawer from '$lib/components/audio/SoundboardDrawer.svelte';
+import SoundboardHost from './SoundboardHost.svelte';
+import ProjectorSpatialAudio from './ProjectorSpatialAudio.svelte';
+import { uiStore } from '$lib/stores/uiStore.svelte';
 import {
   soundEngine,
   playTurnChime,
@@ -17,7 +20,7 @@ export const soundboardPlugin: VttPlugin = {
   id: 'soundboard',
   name: 'Procedural Audio & Ambience',
   version: '1.0.0',
-  description: 'Procedural Web Audio soundboard, turn chimes, and critical hit SFX',
+  description: 'Procedural Web Audio soundboard, turn chimes, spatial audio, and critical hit SFX',
   enabledByDefault: true,
   slots: [
     {
@@ -38,9 +41,40 @@ export const soundboardPlugin: VttPlugin = {
           }
         };
       }
+    },
+    {
+      slot: 'modal',
+      title: 'Soundboard Drawer',
+      icon: 'volume-2',
+      mount(container: HTMLElement, _context: PluginContext) {
+        const app = mount(SoundboardHost, {
+          target: container
+        });
+        return {
+          destroy: () => {
+            unmount(app);
+          }
+        };
+      }
+    },
+    {
+      slot: 'projector_overlay',
+      title: 'Projector Spatial Audio',
+      icon: 'volume-2',
+      mount(container: HTMLElement, _context: PluginContext) {
+        const app = mount(ProjectorSpatialAudio, {
+          target: container
+        });
+        return {
+          destroy: () => {
+            unmount(app);
+          }
+        };
+      }
     }
   ],
-  onInit(_context: PluginContext) {
+  onInit(context: PluginContext) {
+    context.storage?.set('active', true);
     if (typeof window === 'undefined') return;
 
     turnHandler = () => {
@@ -60,6 +94,7 @@ export const soundboardPlugin: VttPlugin = {
     window.addEventListener('DICE_ROLL_CRIT', playCritImpact);
   },
   onDestroy() {
+    uiStore.isSoundboardOpen = false;
     if (typeof window === 'undefined') return;
     if (turnHandler) {
       window.removeEventListener('COMBAT_TURN_CHANGED', turnHandler);

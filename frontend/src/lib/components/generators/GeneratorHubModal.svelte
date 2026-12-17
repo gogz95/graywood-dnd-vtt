@@ -124,6 +124,7 @@
       class="w-full max-w-5xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl flex flex-col overflow-hidden"
       style="height: 85vh;"
       role="dialog"
+      tabindex="-1"
       aria-modal="true"
       aria-label="Map Generator Hub"
       onclick={(e) => e.stopPropagation()}

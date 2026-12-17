@@ -74,25 +74,6 @@
     }, 2800);
   }
 
-  // Initial Seed Note if journal is empty
-  const DEFAULT_NOTE_CONTENT = `# The Whispering Cairn
-
-The party enters the ancient tomb carved into the limestone bluffs of the Cairn Hills.
-Moisture drips from the ceiling, echoing in the darkness.
-
-## Encounter: Goblin Scout
-Standing near the rusted bronze sarcophagus is a [[Goblin]] guard clutching a jagged spear.
-If threatened, it attempts to blow a signal whistle.
-
-## Spell Prepared:
-The mage prepares [[Fireball]] in case reinforcements emerge from the lower gallery.
-
-## Discovered Relics:
-Upon inspecting the altar, the adventurers locate a [[Potion of Healing]] and a weathered silver ring.
-
-> Beware: [[Conditions]] in this tomb include magical darkness and slippery floor terrain.
-`;
-
   onMount(async () => {
     await compendiumDb.ensureSrdBaseline();
     await loadJournalFiles();
@@ -131,20 +112,6 @@ Upon inspecting the altar, the adventurers locate a [[Potion of Healing]] and a 
         } catch {
           // ignore error loading individual note
         }
-      }
-
-      if (loadedNotes.length === 0) {
-        // Create initial default note
-        const defaultFilename = 'whispering-cairn.md';
-        loadedNotes.push({
-          filename: defaultFilename,
-          title: 'The Whispering Cairn',
-          content: DEFAULT_NOTE_CONTENT,
-          lastSaved: Date.now(),
-          category: 'Adventure'
-        });
-        // Save initial note to disk
-        saveNoteToDisk(defaultFilename, DEFAULT_NOTE_CONTENT);
       }
 
       notes = loadedNotes;

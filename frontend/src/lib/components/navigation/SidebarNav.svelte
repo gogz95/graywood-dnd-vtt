@@ -50,7 +50,7 @@
     $effect(() => {
       if (binding) {
         node.innerHTML = '';
-        instance = binding.mount(node, pluginHost.getContext());
+        instance = binding.mount(node, pluginHost.createContext(binding.pluginId));
       }
       return () => {
         if (instance && typeof instance.destroy === 'function') {

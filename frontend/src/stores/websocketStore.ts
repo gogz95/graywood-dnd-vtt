@@ -1,4 +1,6 @@
 import { writable } from 'svelte/store';
+import { syncState } from './websocketSyncState.svelte';
+export { syncState };
 import type { WsEvent } from '../types/websocket';
 import { vttTimeStore } from '../lib/stores/timeStore.svelte';
 import { routeInboundWsEvent } from '../lib/network/wsRouter';
@@ -85,11 +87,7 @@ let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let reconnectAttempts = 0;
 let currentConnectedPin: string | undefined = undefined;
 
-class WebSocketSyncState {
-  isHydrated = $state(false);
-}
-export const syncState = new WebSocketSyncState();
-export let isHydrated = $state(false);
+export let isHydrated = false;
 
 // ── Cross-Tab Auth Synchronization (BroadcastChannel 'vtt_companion_sync') ────
 
@@ -554,7 +552,6 @@ function handleIncomingWsEvent(event: WsEvent | any): void {
     case 'TOKEN_SPAWNED':
     case 'TOKEN_UPDATED':
     case 'TOKEN_REMOVED':
-    case 'STATE_SNAPSHOT':
     case 'TokenMoved':
     case 'TokenSpawned':
     case 'TokenUpdated':

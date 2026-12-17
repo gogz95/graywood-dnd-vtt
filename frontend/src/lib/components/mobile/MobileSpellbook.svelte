@@ -37,104 +37,13 @@
   let selectedSpell = $state<CompendiumSpell | null>(null);
   let searchQuery = $state('');
 
-  // Fallback 5e baseline spells if Dexie table is initially populating
-  const DEFAULT_PREPARED_SPELLS: CompendiumSpell[] = [
-    {
-      id: 'srd-fire-bolt',
-      name: 'Fire Bolt',
-      level: 0,
-      school: 'Evocation',
-      castingTime: '1 action',
-      range: '120 feet',
-      components: 'V, S',
-      duration: 'Instantaneous',
-      description: 'You hurl a mote of fire at a creature or object within range. Make a ranged spell attack against the target. On a hit, the target takes 1d10 fire damage.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-    {
-      id: 'srd-cure-wounds',
-      name: 'Cure Wounds',
-      level: 1,
-      school: 'Evocation',
-      castingTime: '1 action',
-      range: 'Touch',
-      components: 'V, S',
-      duration: 'Instantaneous',
-      description: 'A creature you touch regains a number of hit points equal to 1d8 + your spellcasting ability modifier.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-    {
-      id: 'srd-magic-missile',
-      name: 'Magic Missile',
-      level: 1,
-      school: 'Evocation',
-      castingTime: '1 action',
-      range: '120 feet',
-      components: 'V, S',
-      duration: 'Instantaneous',
-      description: 'You create three glowing darts of magical force. Each dart hits a creature of your choice that you can see within range. A dart deals 1d4 + 1 force damage to its target.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-    {
-      id: 'srd-shield',
-      name: 'Shield',
-      level: 1,
-      school: 'Abjuration',
-      castingTime: '1 reaction',
-      range: 'Self',
-      components: 'V, S',
-      duration: '1 round',
-      description: 'An invisible barrier of magical force appears and protects you. Until the start of your next turn, you have a +5 bonus to AC, including against the triggering attack, and you take no damage from magic missile.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-    {
-      id: 'srd-misty-step',
-      name: 'Misty Step',
-      level: 2,
-      school: 'Conjuration',
-      castingTime: '1 bonus action',
-      range: 'Self',
-      components: 'V',
-      duration: 'Instantaneous',
-      description: 'Briefly surrounded by silvery mist, you teleport up to 30 feet to an unoccupied space that you can see.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-    {
-      id: 'srd-fireball',
-      name: 'Fireball',
-      level: 3,
-      school: 'Evocation',
-      castingTime: '1 action',
-      range: '150 feet',
-      components: 'V, S, M',
-      duration: 'Instantaneous',
-      description: 'A bright streak flashes from your pointing finger to a point you choose within range and then blossoms with a low roar into an explosion of flame. Each creature in a 20-foot-radius sphere centered on that point must make a Dexterity saving throw. A target takes 8d6 fire damage on a failed save, or half as much damage on a successful one.',
-      sourceBook: '5e SRD 5.1',
-      packageId: 'srd-5.1',
-      origin: 'SRD-5.1',
-    },
-  ];
-
   onMount(async () => {
     try {
+      await compendiumDb.ensureSrdBaseline();
       const dbSpells = await compendiumDb.spells.limit(50).toArray();
-      if (dbSpells && dbSpells.length > 0) {
-        spells = dbSpells;
-      } else {
-        spells = DEFAULT_PREPARED_SPELLS;
-      }
+      spells = dbSpells ?? [];
     } catch {
-      spells = DEFAULT_PREPARED_SPELLS;
+      spells = [];
     }
   });
 

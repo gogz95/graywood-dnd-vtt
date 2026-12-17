@@ -15,6 +15,7 @@ import { coverCalculatorPlugin } from './plugins/cover-calculator';
 import { combatAutomationPlugin } from './plugins/combat-automation';
 import { tabletopHardwarePlugin } from './plugins/tabletop-hardware';
 import { smartLightingPlugin } from './plugins/smart-lighting';
+import { weatherPlugin } from './plugins/weather';
 
 initGlobalCrashGuard();
 
@@ -30,6 +31,7 @@ pluginHost.register(coverCalculatorPlugin);
 pluginHost.register(combatAutomationPlugin);
 pluginHost.register(tabletopHardwarePlugin);
 pluginHost.register(smartLightingPlugin);
+pluginHost.register(weatherPlugin);
 
 const app = mount(App, {
   target: document.getElementById('app')!,

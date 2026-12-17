@@ -50,25 +50,31 @@ export function parseSizeToCells(size?: string | number): number {
   return 1;
 }
 
+function finiteNum(val: unknown, fallback: number): number {
+  return typeof val === 'number' && Number.isFinite(val) ? val : fallback;
+}
+
 function normalizeToken(raw: Partial<TokenInstance> & { id?: string; instance_id?: string; name?: string }): TokenInstance {
   const instance_id = raw.instance_id || raw.id || `tok-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const id = raw.id || instance_id;
+  const maxHp = Math.max(1, finiteNum(raw.maxHp, 10));
+  const hp = Math.max(0, Math.min(maxHp, finiteNum(raw.hp, maxHp)));
 
   return {
     ...raw,
     instance_id,
     id,
     name: raw.name || 'Token',
-    x: raw.x ?? 0,
-    y: raw.y ?? 0,
-    elevation: raw.elevation ?? 0,
+    x: finiteNum(raw.x, 0),
+    y: finiteNum(raw.y, 0),
+    elevation: finiteNum(raw.elevation, 0),
     size_cells: raw.size_cells ?? parseSizeToCells(raw.size),
-    hp: raw.hp ?? 10,
-    maxHp: raw.maxHp ?? 10,
-    tempHp: raw.tempHp ?? 0,
+    hp,
+    maxHp,
+    tempHp: Math.max(0, finiteNum(raw.tempHp, 0)),
     conditions: raw.conditions ? [...raw.conditions] : [],
     auras: raw.auras ? [...raw.auras] : [],
-    rotation: raw.rotation ?? 0,
+    rotation: finiteNum(raw.rotation, 0),
   };
 }
 
@@ -111,40 +117,52 @@ export const tokenStore = {
   // Inbound WebSocket Event Handlers (Unidirectional update from server broadcasts)
   handleTokenSpawned: (token: Partial<TokenInstance>): void => {
     const normalized = normalizeToken(token);
-    tokens.set(normalized.instance_id, normalized);
+    const next = new Map(tokens);
+    next.set(normalized.instance_id, normalized);
+    tokens = next;
   },
 
   handleTokenMoved: (id: string, x: number, y: number, elevation: number = 0): void => {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const t = tokens.get(id);
     if (t) {
-      t.x = x;
-      t.y = y;
-      t.elevation = elevation;
+      const next = new Map(tokens);
+      next.set(id, { ...t, x, y, elevation: Number.isFinite(elevation) ? elevation : t.elevation });
+      tokens = next;
     }
   },
 
   handleTokenUpdated: (id: string, patch: Partial<TokenInstance>): void => {
     const t = tokens.get(id);
     if (t) {
-      Object.assign(t, patch);
+      const next = new Map(tokens);
+      const updated = { ...t, ...patch };
       if (patch.id && patch.id !== id) {
-        t.instance_id = patch.id;
+        updated.instance_id = patch.id;
       }
+      next.set(id, updated);
+      tokens = next;
     }
   },
 
   updateTokenLocally: (id: string, patch: Partial<TokenInstance>): void => {
     const t = tokens.get(id);
     if (t) {
-      Object.assign(t, patch);
+      const next = new Map(tokens);
+      const updated = { ...t, ...patch };
       if (patch.id && patch.id !== id) {
-        t.instance_id = patch.id;
+        updated.instance_id = patch.id;
       }
+      next.set(id, updated);
+      tokens = next;
     }
   },
 
   handleTokenRemoved: (id: string): void => {
-    tokens.delete(id);
+    if (!tokens.has(id)) return;
+    const next = new Map(tokens);
+    next.delete(id);
+    tokens = next;
     if (selectedTokenId === id) {
       selectedTokenId = null;
     }
@@ -192,7 +210,9 @@ export const tokenStore = {
   // UI convenience wrappers dispatching intents
   addToken(token: Partial<TokenInstance>): void {
     const normalized = normalizeToken(token);
-    tokens.set(normalized.instance_id, normalized);
+    const next = new Map(tokens);
+    next.set(normalized.instance_id, normalized);
+    tokens = next;
     sendWsEvent({
       type: 'TOKEN_SPAWN',
       token: normalized,
@@ -203,10 +223,12 @@ export const tokenStore = {
   },
 
   moveToken(id: string, x: number, y: number): void {
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
     const t = tokens.get(id);
     if (t) {
-      t.x = x;
-      t.y = y;
+      const next = new Map(tokens);
+      next.set(id, { ...t, x, y });
+      tokens = next;
     }
     this.requestTokenMove(id, x, y);
   },
@@ -214,7 +236,9 @@ export const tokenStore = {
   updateToken(id: string, patch: Partial<TokenInstance>): void {
     const t = tokens.get(id);
     if (t) {
-      Object.assign(t, patch);
+      const next = new Map(tokens);
+      next.set(id, { ...t, ...patch });
+      tokens = next;
     }
     this.requestTokenUpdate(id, patch);
   },
@@ -225,28 +249,39 @@ export const tokenStore = {
   },
 
   setElevation(id: string, elevation: number): void {
+    if (!Number.isFinite(elevation)) return;
+    const rounded = Math.round(elevation);
     const t = tokens.get(id);
     if (t) {
-      t.elevation = Math.round(elevation);
+      const next = new Map(tokens);
+      next.set(id, { ...t, elevation: rounded });
+      tokens = next;
     }
-    this.requestTokenUpdate(id, { elevation: Math.round(elevation) });
+    this.requestTokenUpdate(id, { elevation: rounded });
   },
 
   setRotation(id: string, rotation: number): void {
+    if (!Number.isFinite(rotation)) return;
     const rot = ((rotation % 360) + 360) % 360;
     const t = tokens.get(id);
     if (t) {
-      t.rotation = rot;
+      const next = new Map(tokens);
+      next.set(id, { ...t, rotation: rot });
+      tokens = next;
     }
     this.requestTokenUpdate(id, { rotation: rot });
   },
 
   updateHp(id: string, delta: number): void {
+    if (!Number.isFinite(delta)) return;
     const t = tokens.get(id);
     if (t) {
-      const maxHp = t.maxHp ?? 10;
-      t.hp = Math.max(0, Math.min(maxHp, (t.hp ?? maxHp) + delta));
-      this.requestTokenUpdate(id, { hp: t.hp });
+      const maxHp = Math.max(1, t.maxHp ?? 10);
+      const nextHp = Math.max(0, Math.min(maxHp, (t.hp ?? maxHp) + delta));
+      const next = new Map(tokens);
+      next.set(id, { ...t, hp: nextHp });
+      tokens = next;
+      this.requestTokenUpdate(id, { hp: nextHp });
     }
   },
 
