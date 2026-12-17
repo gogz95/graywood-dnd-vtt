@@ -29,7 +29,7 @@
     },
   ]);
 
-  let pouch = $derived($currencyStore);
+  let pouch = $derived(currencyStore.current);
   let maxConvertible = $derived(pouch.ay_modlahd_sun_disks);
 
   // Live calculation of 10% assay fee and minted sovereigns

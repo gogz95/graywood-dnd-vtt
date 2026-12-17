@@ -4,6 +4,7 @@
 use crate::services::blueprint_catalog::{
     match_blueprints_in_text, AbilityScores, EntityBlueprint,
 };
+use flate2::read::ZlibDecoder;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -74,8 +75,8 @@ pub struct PageTextLayout {
 }
 
 impl PageTextLayout {
-    /// Reconstructs lines by partitioning into two vertical columns (left and right of midpoint)
-    /// ordered from top to bottom (descending y).
+    /// Reconstructs reading-order lines by partitioning into two vertical columns
+    /// ordered from top to bottom (descending y), grouping same-baseline fragments by Y tolerance.
     pub fn reconstruct_two_column_text(&self) -> String {
         let midpoint = if self.width > 0.0 {
             self.width / 2.0
@@ -94,31 +95,116 @@ impl PageTextLayout {
             }
         }
 
-        // Sort descending by Y (top of page down), then ascending by X (left to right)
-        let sort_col = |col: &mut Vec<&TextFragment>| {
+        let format_col = |col: &mut Vec<&TextFragment>| -> Vec<String> {
             col.sort_by(|a, b| {
                 b.y.partial_cmp(&a.y)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then_with(|| a.x.partial_cmp(&b.x).unwrap_or(std::cmp::Ordering::Equal))
             });
+
+            let mut lines: Vec<String> = Vec::new();
+            let mut current_line = String::new();
+            let mut current_y: Option<f32> = None;
+
+            for frag in col.iter() {
+                let text = frag.text.trim();
+                if text.is_empty() {
+                    continue;
+                }
+                match current_y {
+                    Some(y) if (y - frag.y).abs() <= 4.0 => {
+                        if !current_line.is_empty() {
+                            current_line.push(' ');
+                        }
+                        current_line.push_str(text);
+                    }
+                    _ => {
+                        if !current_line.is_empty() {
+                            lines.push(current_line);
+                        }
+                        current_line = text.to_string();
+                        current_y = Some(frag.y);
+                    }
+                }
+            }
+            if !current_line.is_empty() {
+                lines.push(current_line);
+            }
+            lines
         };
 
-        sort_col(&mut left_col);
-        sort_col(&mut right_col);
+        let left_lines = format_col(&mut left_col);
+        let right_lines = format_col(&mut right_col);
 
-        let mut out = String::new();
-        for frag in left_col {
-            out.push_str(&frag.text);
-            out.push(' ');
-        }
-        out.push('\n');
-        for frag in right_col {
-            out.push_str(&frag.text);
-            out.push(' ');
-        }
-
-        out
+        let mut all_lines = left_lines;
+        all_lines.extend(right_lines);
+        all_lines.join("\n")
     }
+}
+
+/// Extracts and decompresses non-binary PDF page content streams in a single O(N) pass,
+/// handling `/FlateDecode` zlib streams and skipping `/Subtype /Image`, `/DCTDecode`, `/JPXDecode`, and `/FontFile`.
+pub fn extract_pdf_page_streams(bytes: &[u8]) -> Vec<Vec<u8>> {
+    const MAX_DECOMPRESSED_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+    let mut streams = Vec::new();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i + 6 <= len {
+        if &bytes[i..i + 6] == b"stream" {
+            let lookback_start = i.saturating_sub(256);
+            let header_context = &bytes[lookback_start..i];
+            let is_binary_payload = header_context.windows(14).any(|w| w == b"/Subtype /Image")
+                || header_context.windows(13).any(|w| w == b"/Subtype/Image")
+                || header_context.windows(8).any(|w| w == b"/FontFile")
+                || header_context.windows(10).any(|w| w == b"/DCTDecode")
+                || header_context.windows(10).any(|w| w == b"/JPXDecode");
+
+            let mut content_start = i + 6;
+            if content_start < len && bytes[content_start] == b'\r' {
+                content_start += 1;
+            }
+            if content_start < len && bytes[content_start] == b'\n' {
+                content_start += 1;
+            }
+
+            if let Some(rel_end) = bytes[content_start..]
+                .windows(9)
+                .position(|w| w == b"endstream")
+            {
+                let mut content_end = content_start + rel_end;
+                while content_end > content_start
+                    && (bytes[content_end - 1] == b'\n' || bytes[content_end - 1] == b'\r')
+                {
+                    content_end -= 1;
+                }
+
+                if !is_binary_payload && content_end > content_start {
+                    let raw_slice = &bytes[content_start..content_end];
+                    let is_flate = header_context.windows(12).any(|w| w == b"/FlateDecode");
+                    if is_flate {
+                        let decoder = ZlibDecoder::new(raw_slice);
+                        let mut decompressed = Vec::new();
+                        if decoder
+                            .take(MAX_DECOMPRESSED_STREAM_BYTES)
+                            .read_to_end(&mut decompressed)
+                            .is_ok()
+                            && decompressed.windows(2).any(|w| w == b"BT")
+                        {
+                            streams.push(decompressed);
+                        }
+                    } else if raw_slice.windows(2).any(|w| w == b"BT") {
+                        streams.push(raw_slice.to_vec());
+                    }
+                }
+                i = content_start + rel_end + 9;
+                continue;
+            }
+        }
+        i += 1;
+    }
+
+    streams
 }
 
 /// Outline / Bookmark mapping extracted from PDF catalog in < 100ms.
@@ -560,22 +646,27 @@ pub async fn compile_sourcebook_streaming(
     file.read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read PDF bytes: {}", e))?;
 
-    let total_pages = match inspect_pdf_toc_fast(&bytes) {
+    if bytes.is_empty() {
+        return Err(format!("Sourcebook file is empty (0 B): {:?}", full_path));
+    }
+    if bytes.len() < 5 || &bytes[0..4] != b"%PDF" {
+        return Err(format!(
+            "Invalid PDF header (missing %PDF- signature): {:?}",
+            full_path
+        ));
+    }
+
+    let extracted_streams = extract_pdf_page_streams(&bytes);
+    let toc_pages = match inspect_pdf_toc_fast(&bytes) {
         Ok(toc) if toc.total_pages > 0 => toc.total_pages,
-        _ => {
-            // Resilient fallback: estimate pages by counting /Page markers
-            let mut count = 0;
-            let len = bytes.len();
-            let mut i = 0;
-            while i + 10 <= len {
-                if &bytes[i..i + 10] == b"/Type/Page" || (i + 11 <= len && &bytes[i..i + 11] == b"/Type /Page") {
-                    count += 1;
-                }
-                i += 1;
-            }
-            count.max(1)
-        }
+        _ => 1,
     };
+    let page_slices: Vec<&[u8]> = if !extracted_streams.is_empty() {
+        extracted_streams.iter().map(|v| v.as_slice()).collect()
+    } else {
+        vec![bytes.as_slice()]
+    };
+    let total_pages = page_slices.len().max(toc_pages);
 
     let cache_tokens_dir = workspace_root.join(".graywood/cache/tokens");
     let db_path = workspace_root.join(".graywood/index.sqlite");
@@ -584,11 +675,12 @@ pub async fn compile_sourcebook_streaming(
 
     let mut activated_entities = Vec::new();
 
-    for current_page in 1..=total_pages {
+    for (idx, page_bytes) in page_slices.iter().enumerate() {
+        let current_page = idx + 1;
         // Yield to Tokio runtime after each page to keep UI completely responsive
         tokio::task::yield_now().await;
 
-        let page_layout = parse_page_text_layout(&bytes, current_page);
+        let page_layout = parse_page_text_layout(page_bytes, current_page);
         let reconstructed_text = page_layout.reconstruct_two_column_text();
 
         let matched_blueprints = match_blueprints_in_text(&reconstructed_text);
@@ -655,7 +747,10 @@ pub async fn compile_sourcebook_streaming(
 
         for ext in extracted_entities {
             // Avoid duplicate insertion if already matched by blueprint
-            if activated_entities.iter().any(|e| e.name.eq_ignore_ascii_case(&ext.name)) {
+            if activated_entities
+                .iter()
+                .any(|e| e.name.eq_ignore_ascii_case(&ext.name))
+            {
                 continue;
             }
 
@@ -673,14 +768,36 @@ pub async fn compile_sourcebook_streaming(
             conn.execute(
                 "INSERT OR REPLACE INTO entities (id, type, name, is_activated, provenance, data)
                  VALUES (?1, ?2, ?3, 1, ?4, ?5)",
-                params![ext.id, ext.entity_type, ext.name, provenance_json, data_json],
+                params![
+                    ext.id,
+                    ext.entity_type,
+                    ext.name,
+                    provenance_json,
+                    data_json
+                ],
             )
             .map_err(|e| format!("Failed to persist extracted entity into SQLite: {}", e))?;
 
-            let ac_val = ext.mechanics.get("ac").and_then(|v| v.as_i64()).map(|v| v as i32);
-            let hp_val = ext.mechanics.get("hp").and_then(|v| v.as_i64()).map(|v| v as i32);
-            let speed_val = ext.mechanics.get("speed").and_then(|v| v.as_str()).map(|s| s.to_string());
-            let cr_val = ext.mechanics.get("cr").and_then(|v| v.as_str()).map(|s| s.to_string());
+            let ac_val = ext
+                .mechanics
+                .get("ac")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32);
+            let hp_val = ext
+                .mechanics
+                .get("hp")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32);
+            let speed_val = ext
+                .mechanics
+                .get("speed")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let cr_val = ext
+                .mechanics
+                .get("cr")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
 
             let record = ActivatedEntityRecord {
                 id: ext.id.clone(),
@@ -827,5 +944,31 @@ mod tests {
         assert_eq!(&bytes[12..16], b"VP8X");
 
         let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_flate_stream_decompression_and_line_breaks() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let stream_body = b"BT\n1 0 0 1 100 720 Tm (Goblin Scout) Tj\n1 0 0 1 100 704 Tm (Small humanoid, neutral evil) Tj\n1 0 0 1 100 688 Tm (Armor Class 15) Tj\n1 0 0 1 100 672 Tm (Hit Points 14) Tj\nET";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(stream_body).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut pdf_bytes = Vec::new();
+        pdf_bytes.extend_from_slice(
+            b"%PDF-1.4\n1 0 obj\n<< /Length 99 /Filter /FlateDecode >>\nstream\n",
+        );
+        pdf_bytes.extend_from_slice(&compressed);
+        pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+
+        let streams = extract_pdf_page_streams(&pdf_bytes);
+        assert_eq!(streams.len(), 1);
+        let layout = parse_page_text_layout(&streams[0], 1);
+        let text = layout.reconstruct_two_column_text();
+        assert!(text.contains("Goblin Scout\nSmall humanoid, neutral evil"));
+        assert!(text.contains("Armor Class 15\nHit Points 14"));
     }
 }

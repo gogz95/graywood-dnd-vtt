@@ -24,7 +24,7 @@ The system is designed for complete offline operational autonomy with a $0 recur
 │  │                                                                         │  │
 │  │   ┌───────────────────────┐            ┌────────────────────────────┐   │  │
 │  │   │  Local LanceDB Store  │◄───────────┤   Embedded Axum Service    │   │  │
-│  │   │  (SRD Vector Indices) │            │   (HTTP & WebSocket :8080) │   │  │
+│  │   │  (SRD Vector Indices) │            │(HTTP & WS :4242..=4252)    │   │  │
 │  │   └───────────────────────┘            └──────────────┬─────────────┘   │  │
 │  │                                                       │                 │  │
 │  │   ┌───────────────────────────────────────────────┐   │                 │  │
@@ -70,30 +70,30 @@ Communication between the Svelte 5 frontend and the Rust backend executes via Ta
 - **Zero Remote Capabilities**: External URL navigation is disabled at the Webview configuration layer.
 - **Content Security Policy (CSP)**:
   ```
-  default-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:8080 ws://localhost:8080 http://127.0.0.1:8080 ws://127.0.0.1:8080 blob: data:
+  default-src 'self' 'unsafe-inline' 'unsafe-eval' http://localhost:4242 ws://localhost:4242 http://127.0.0.1:4242 ws://127.0.0.1:4242 blob: data:
   ```
 
 ---
 
-## 2. Embedded Axum LAN Server (`0.0.0.0:8080`)
+## 2. Embedded Axum LAN Server (`0.0.0.0:4242`, fallback `4242..=4252`)
 
 To enable local multiplayer without third-party internet servers, Tauri spawns an embedded asynchronous HTTP/WebSocket server running on **Axum 0.7** over a dedicated **Tokio** runtime.
 
 ### 2.1 Network Topology & Binding
-- **Bind Address**: `0.0.0.0:8080` (accessible to all devices on the local Wi-Fi / Ethernet subnet).
+- **Bind Address**: `0.0.0.0:4242` (or next free port in `4242..=4252`, accessible to all devices on the local Wi-Fi / Ethernet subnet).
 - **Service Stack**:
   - `tower_http::cors::CorsLayer`: Configured for unrestricted local LAN cross-origin asset requests.
-  - `axum::extract::ws::WebSocketUpgrade`: High-throughput, bi-directional event stream for live combat synchronization.
+  - `axum::extract::ws::WebSocketUpgrade`: High-throughput, bi-directional event stream for live combat synchronization (`/ws` and `/ws/companion`).
   - Static PWA File Router: Distributes the compiled responsive Svelte player client directly to mobile and tablet browsers.
 
 ### 2.2 4-Digit PIN Player Authentication
 Security on open Wi-Fi networks is handled through an ephemeral 4-digit PIN authentication scheme:
-1. **Character Claim Protocol**: When a player visits `http://<DM_IP>:8080`, they select their character from the roster and submit their private 4-digit numeric PIN.
+1. **Character Claim Protocol**: When a player visits `http://<DM_IP>:4242` (e.g. `/portal` or `/mobile`), they select their character from the roster and submit their private 4-digit numeric PIN.
 2. **HMAC Token Issuance**: The server evaluates the PIN against the hashed value in the SQLite database. Upon validation, the server issues an HMAC-SHA256 signed session cookie or bearer token.
 3. **Session Verification**: Subsequent WebSocket connections (`/ws`) and REST actions (`/api/characters/action`) require the HMAC token. Players can only mutate the hit points, spell slots, and inventory of the character they claimed.
 
 ```
-Player Browser                     Axum Server (:8080)                     SQLite DB
+Player Browser                     Axum Server (:4242)                     SQLite DB
       │                                     │                                  │
       ├── POST /api/characters/claim ──────►│                                  │
       │   { id: "char-1", pin: "4921" }     ├── Query character record ───────►│

@@ -2,9 +2,11 @@
 // Primary DM Workstation navigation state, resolution adaptation & dynamic UI scale engine
 
 export type ActiveWorkspaceView = 'canvas' | 'atlas' | 'bestiary' | 'compendium' | 'party' | 'journal';
+export type CompendiumCategoryTab = 'spells' | 'monsters' | 'items' | 'rules';
 
 class UiStore {
   activeView = $state<ActiveWorkspaceView>('canvas');
+  compendiumTab = $state<CompendiumCategoryTab>('spells');
   isSettingsOpen = $state<boolean>(false);
   isSoundboardOpen = $state<boolean>(false);
   isMapManagerOpen = $state<boolean>(false);
@@ -28,6 +30,10 @@ class UiStore {
 
   setActiveView(view: ActiveWorkspaceView) {
     this.activeView = view;
+  }
+
+  setCompendiumTab(tab: CompendiumCategoryTab) {
+    this.compendiumTab = tab;
   }
 
   setUiScale(factor: number) {

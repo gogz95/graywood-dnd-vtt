@@ -46,8 +46,14 @@ fn test_crawler_ignore_filters() {
 
     // Allowed manifest / table JSON
     assert!(is_allowed_crawler_file(Path::new("manifest.json"), "json"));
-    assert!(is_allowed_crawler_file(Path::new("campaign_manifest.json"), "json"));
-    assert!(is_allowed_crawler_file(Path::new("Tables/random_encounters.json"), "json"));
+    assert!(is_allowed_crawler_file(
+        Path::new("campaign_manifest.json"),
+        "json"
+    ));
+    assert!(is_allowed_crawler_file(
+        Path::new("Tables/random_encounters.json"),
+        "json"
+    ));
 }
 
 #[test]

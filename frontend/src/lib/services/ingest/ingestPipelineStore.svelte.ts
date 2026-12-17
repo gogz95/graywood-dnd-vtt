@@ -9,6 +9,7 @@ import {
 } from './preClassifyWorkerClient';
 import { compendiumDb } from '../../db/compendiumDb';
 import { notifyMonstersUpdated } from '../ingestPipeline';
+import { apiFetch } from '../../network/backendHealth';
 import type {
   AssetCategory,
   IngestQueueItem,
@@ -156,14 +157,19 @@ class IngestPipelineStore {
       }
 
       if (!scanResult) {
-        const res = await fetch('/api/campaign/ingest/scan', {
+        const res = await apiFetch('/api/campaign/ingest/scan', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ path: path || null }),
         });
 
+        if (!res) {
+          throw new Error(
+            'Local backend is offline. Use Browse Files or Drag & Drop to ingest files directly in the browser.'
+          );
+        }
         if (!res.ok) {
-          throw new Error(`Folder scan failed: ${res.statusText}`);
+          throw new Error(`Folder scan failed: HTTP ${res.status}`);
         }
         scanResult = await res.json();
       }
@@ -246,7 +252,8 @@ class IngestPipelineStore {
     const newItems: IngestQueueItem[] = [];
 
     for (const file of fileArray) {
-      const ext = file.name.split('.').pop()?.toLowerCase() || '';
+      const dotIdx = file.name.lastIndexOf('.');
+      const ext = dotIdx > 0 ? file.name.slice(dotIdx + 1).toLowerCase() : '';
       const category = classifyAsset(file.name, file.type);
 
       newItems.push({
@@ -278,59 +285,73 @@ class IngestPipelineStore {
   async startIngestion(concurrency = 2): Promise<void> {
     if (this.isProcessing) return;
     this.isProcessing = true;
+    this.errorMessage = null;
+
+    const processOneItem = async (item: IngestQueueItem) => {
+      item.status = 'processing';
+      item.progress = 10;
+      item.error = undefined;
+      item.message = 'Initializing subsystem routing...';
+
+      try {
+        if (item.category === 'source' && item.file) {
+          if (item.file.size === 0) {
+            throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
+          }
+          try {
+            const pre = await preClassifyWithWorker(item.file as File, item.name, (percent, msg) => {
+              item.progress = Math.max(5, Math.round(percent * 0.3));
+              item.message = msg;
+            });
+            item.message = `Worker pre-classified as ${pre.detectedFormat} (${pre.chunksCount} chunks)`;
+          } catch (workerErr: any) {
+            if (item.file.size === 0) {
+              throw new Error(workerErr?.message || `Source file "${item.name}" is empty (0 B) or unreadable.`);
+            }
+            console.warn('[IngestPipeline] Pre-classify worker unavailable, falling back to main thread:', workerErr);
+          }
+        }
+
+        const result = await routeAsset(item, (percent, msg) => {
+          item.progress = percent;
+          item.message = msg;
+        });
+
+        item.status = 'done';
+        item.progress = 100;
+        item.message = result.summary;
+        item.resultSummary = result.summary;
+      } catch (err: any) {
+        const errorMessage = err?.message || 'Ingestion routing failed';
+        console.error(`[IngestPipeline] Job failed for ${item.name}:`, err);
+        item.status = 'error';
+        item.progress = 100;
+        item.error = errorMessage;
+        item.message = `Failed: ${errorMessage}`;
+      }
+    };
 
     try {
       while (true) {
         const queuedItems = this.queue.filter((item) => item.status === 'queued');
         if (queuedItems.length === 0) break;
 
-        // Take batch of items up to concurrency limit
-        const batch = queuedItems.slice(0, concurrency);
+        // Serialize large PDFs / heavy payloads (>= 10MB PDF or >= 25MB asset) to avoid OOM
+        const nextItem = queuedItems[0];
+        const isHeavy =
+          nextItem.sizeBytes >= 25 * 1024 * 1024 ||
+          (nextItem.extension.toLowerCase() === 'pdf' && nextItem.sizeBytes >= 10 * 1024 * 1024);
+        const batch = isHeavy
+          ? [nextItem]
+          : queuedItems
+              .filter(
+                (i) =>
+                  i.sizeBytes < 25 * 1024 * 1024 &&
+                  !(i.extension.toLowerCase() === 'pdf' && i.sizeBytes >= 10 * 1024 * 1024)
+              )
+              .slice(0, concurrency);
 
-        await Promise.all(
-          batch.map(async (item) => {
-            item.status = 'processing';
-            item.progress = 10;
-            item.message = 'Initializing subsystem routing...';
-
-            try {
-              // Background pre-classification: sniff + clean + validate off
-              // the main thread for text-bearing source items, with progress
-              // bridged back into the queue item. Any worker failure degrades
-              // to direct routing below instead of failing the job.
-              if (item.category === 'source' && item.file) {
-                try {
-                  const pre = await preClassifyWithWorker(item.file as File, item.name, (percent, msg) => {
-                    item.progress = Math.max(5, Math.round(percent * 0.3));
-                    item.message = msg;
-                  });
-                  item.message = `Worker pre-classified as ${pre.detectedFormat} (${pre.chunksCount} chunks)`;
-                } catch (workerErr) {
-                  console.warn('[IngestPipeline] Pre-classify worker unavailable, falling back to main thread:', workerErr);
-                }
-              }
-
-              const result = await routeAsset(item, (percent, msg) => {
-                item.progress = percent;
-                item.message = msg;
-              });
-
-              item.status = 'done';
-              item.progress = 100;
-              item.message = result.summary;
-              item.resultSummary = result.summary;
-            } catch (err: any) {
-              // Error boundary: corrupt files land here as a recorded failure,
-              // never as an unhandled rejection — `{ status: 'failed', error }`.
-              const errorMessage = err?.message || 'Ingestion routing failed';
-              console.error(`[IngestPipeline] Job failed for ${item.name}:`, err);
-              item.status = 'error';
-              item.progress = 100;
-              item.error = errorMessage;
-              item.message = `Failed: ${errorMessage}`;
-            }
-          })
-        );
+        await Promise.all(batch.map((item) => processOneItem(item)));
 
         // Yield to allow the webview DOM paint cycle to breathe
         await new Promise((r) => setTimeout(r, 0));
@@ -345,6 +366,21 @@ class IngestPipelineStore {
       }
       await notifyMonstersUpdated();
     }
+  }
+
+  /**
+   * Re-queues failed items for another ingestion pass without losing queued/completed items.
+   */
+  retryFailed(): void {
+    for (const item of this.queue) {
+      if (item.status === 'error') {
+        item.status = 'queued';
+        item.progress = 0;
+        item.error = undefined;
+        item.message = undefined;
+      }
+    }
+    this.queue = [...this.queue];
   }
 
   /**

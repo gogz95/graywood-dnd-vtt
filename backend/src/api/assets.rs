@@ -27,10 +27,85 @@ impl PathExt for PathBuf {
     }
 }
 
-pub const ALLOWED_EXTENSIONS: &[&str] =
-    &["webp", "png", "jpg", "jpeg", "webm", "mp3", "ogg", "opus"];
+pub const ALLOWED_EXTENSIONS: &[&str] = &[
+    "webp", "png", "jpg", "jpeg", "gif", "webm", "mp4", "mp3", "ogg", "opus", "wav", "glb",
+];
 
-pub const ALLOWED_CATEGORIES: &[&str] = &["maps", "tokens", "audio"];
+pub const ALLOWED_CATEGORIES: &[&str] = &["maps", "tokens", "audio", "models"];
+
+/// Detects actual binary format from leading magic bytes (`file-type` style validation).
+pub fn detect_magic_extension(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() < 3 {
+        return None;
+    }
+    if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
+        return Some("png");
+    }
+    if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        return Some("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("webp");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("gif");
+    }
+    if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
+        return Some("webm");
+    }
+    if bytes.len() >= 8 && &bytes[4..8] == b"ftyp" {
+        return Some("mp4");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some("ogg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("wav");
+    }
+    if bytes.starts_with(b"ID3") || (bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0) {
+        return Some("mp3");
+    }
+    if bytes.starts_with(b"glTF") {
+        return Some("glb");
+    }
+    None
+}
+
+/// Rejects empty, spoofed, or category-mismatched uploads based on actual file magic bytes.
+pub fn validate_upload_magic(
+    bytes: &[u8],
+    category: &str,
+) -> Result<&'static str, (StatusCode, String)> {
+    if bytes.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "File payload is empty".to_string()));
+    }
+
+    let magic_ext = detect_magic_extension(bytes).ok_or_else(|| {
+        (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Rejected upload: unrecognized or unsupported file magic signature".to_string(),
+        )
+    })?;
+
+    let valid_for_category = match category {
+        "maps" | "tokens" => matches!(magic_ext, "png" | "jpg" | "webp" | "gif" | "webm" | "mp4"),
+        "audio" => matches!(magic_ext, "mp3" | "ogg" | "wav" | "webm"),
+        "models" => matches!(magic_ext, "glb"),
+        _ => false,
+    };
+
+    if !valid_for_category {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            format!(
+                "Rejected upload: detected '{}' payload is not allowed in category '{}'",
+                magic_ext, category
+            ),
+        ));
+    }
+
+    Ok(magic_ext)
+}
 
 #[derive(Debug, Deserialize, Default)]
 pub struct AssetUploadQuery {
@@ -183,6 +258,7 @@ pub async fn upload_asset(
 
     let category =
         normalize_category(query.category.as_deref().or(form_category.as_deref()), &ext)?;
+    let verified_ext = validate_upload_magic(&file_bytes, &category)?;
 
     // Resolve active campaign root
     let active_root = {
@@ -198,7 +274,7 @@ pub async fn upload_asset(
         )
     })?;
 
-    let filename = format!("{}.{}", hash, ext);
+    let filename = format!("{}.{}", hash, verified_ext);
     let target_file_path = target_dir.join(&filename);
 
     let deduplicated = target_file_path.exists();
@@ -327,4 +403,38 @@ pub async fn serve_asset(
         .header(header::CONTENT_LENGTH, total_len.to_string())
         .body(Body::from(content))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_upload_magic_accepts_valid_signatures_and_rejects_spoofs() {
+        let png = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        assert_eq!(validate_upload_magic(&png, "maps"), Ok("png"));
+
+        let webp = b"RIFF\x24\x00\x00\x00WEBPVP8 ";
+        assert_eq!(validate_upload_magic(webp, "tokens"), Ok("webp"));
+
+        let ogg = b"OggS\x00\x02\x00\x00\x00\x00";
+        assert_eq!(validate_upload_magic(ogg, "audio"), Ok("ogg"));
+
+        // Spoofed HTML/PE renamed as .png must fail with 415
+        let spoof_html = b"<html><script>alert(1)</script></html>";
+        let err_html = validate_upload_magic(spoof_html, "maps").unwrap_err();
+        assert_eq!(err_html.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        let spoof_exe = b"MZ\x90\x00\x03\x00\x00\x00";
+        let err_exe = validate_upload_magic(spoof_exe, "tokens").unwrap_err();
+        assert_eq!(err_exe.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // Wrong category (e.g. PNG uploaded as audio) must fail with 415
+        let wrong_cat = validate_upload_magic(&png, "audio").unwrap_err();
+        assert_eq!(wrong_cat.0, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // Empty payload fails with 400
+        let err_empty = validate_upload_magic(&[], "maps").unwrap_err();
+        assert_eq!(err_empty.0, StatusCode::BAD_REQUEST);
+    }
 }

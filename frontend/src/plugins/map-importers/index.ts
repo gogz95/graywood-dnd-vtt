@@ -1,6 +1,7 @@
-import { mount, unmount } from 'svelte';
 import type { PluginContext, VttPlugin } from '$lib/types/plugin';
 import { dexieDb } from '$lib/db/dexieDb';
+import { mapStore, type SyncResult } from '$lib/stores/mapStore.svelte';
+import type { BoundingBox, CanonicalWall } from '$lib/services/vectorMapParser';
 import type { MapSceneData } from '$lib/types/viewport';
 import {
   parseUvttFile,
@@ -9,6 +10,106 @@ import {
 } from './services/uvttParser';
 
 export { parseUvttFile, parseWatabouGeoJson, parseDungeonScrawlJson };
+
+function sceneWallsToCanonical(scene: MapSceneData): {
+  walls: CanonicalWall[];
+  bounds: BoundingBox;
+} {
+  const walls: CanonicalWall[] = (scene.walls ?? []).map((w, idx) => ({
+    id: w.id || `wall_${idx}`,
+    x1: w.p1[0],
+    y1: w.p1[1],
+    x2: w.p2[0],
+    y2: w.p2[1],
+    blocksLight: w.blocksVision !== false,
+    blocksMovement: true,
+    door: typeof w.id === 'string' && w.id.startsWith('door_'),
+  }));
+
+  if (walls.length === 0) {
+    return {
+      walls,
+      bounds: { minX: 0, minY: 0, maxX: 1200, maxY: 800, width: 1200, height: 800 },
+    };
+  }
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const w of walls) {
+    minX = Math.min(minX, w.x1, w.x2);
+    minY = Math.min(minY, w.y1, w.y2);
+    maxX = Math.max(maxX, w.x1, w.x2);
+    maxY = Math.max(maxY, w.y1, w.y2);
+  }
+  return {
+    walls,
+    bounds: {
+      minX,
+      minY,
+      maxX,
+      maxY,
+      width: Math.max(200, maxX - minX),
+      height: Math.max(200, maxY - minY),
+    },
+  };
+}
+
+/**
+ * Registers an imported map scene across active tactical map storage (`mapsDb.tacticalMaps`),
+ * `mapStore`, `canvasStore`, `localStorage`, and `dexieDb.scenes`.
+ */
+export async function registerImportedMapScene(scene: MapSceneData): Promise<SyncResult> {
+  const { walls, bounds } = sceneWallsToCanonical(scene);
+  const syncResult = await mapStore.syncVectorGeometry({
+    mapId: scene.id,
+    name: scene.name,
+    walls,
+    bounds,
+    gridSize: scene.grid.size,
+    imageBlob: scene.assetUrl,
+  });
+
+  await dexieDb.scenes.put({
+    id: scene.id,
+    name: scene.name,
+    type: scene.type,
+    gridSize: scene.grid.size,
+    scaleFeet: scene.grid.scaleFeet,
+    assetUrl: scene.assetUrl,
+  });
+
+  return syncResult;
+}
+
+/**
+ * Parses and registers a `.uvtt` / `.dd2vtt`, Dungeon Scrawl, or Watabou GeoJSON map file.
+ */
+export async function importMapFile(file: File): Promise<MapSceneData> {
+  const text = await file.text();
+  const rawJson = JSON.parse(text);
+
+  let scene: MapSceneData;
+  if (rawJson.line_of_sight || rawJson.resolution?.pixels_per_grid || rawJson.format) {
+    scene = await parseUvttFile(rawJson);
+  } else if (rawJson.lines) {
+    scene = parseDungeonScrawlJson(rawJson);
+  } else if (rawJson.features || rawJson.type === 'FeatureCollection') {
+    const city = parseWatabouGeoJson(rawJson);
+    scene = {
+      id: city.cityId,
+      name: city.cityName,
+      type: 'overland_atlas',
+      grid: { type: 'none', size: 50, scaleFeet: 10 },
+    };
+  } else {
+    throw new Error('Unrecognized map file format.');
+  }
+
+  await registerImportedMapScene(scene);
+  return scene;
+}
 
 export const mapImportersPlugin: VttPlugin = {
   id: 'map-importers',
@@ -35,34 +136,7 @@ export const mapImportersPlugin: VttPlugin = {
 
         async function processFile(file: File) {
           try {
-            const text = await file.text();
-            const rawJson = JSON.parse(text);
-
-            let scene: MapSceneData;
-            if (rawJson.line_of_sight || rawJson.resolution?.pixels_per_grid || rawJson.format) {
-              scene = await parseUvttFile(rawJson);
-            } else if (rawJson.lines) {
-              scene = parseDungeonScrawlJson(rawJson);
-            } else if (rawJson.features || rawJson.type === 'FeatureCollection') {
-              const city = parseWatabouGeoJson(rawJson);
-              scene = {
-                id: city.cityId,
-                name: city.cityName,
-                type: 'overland_atlas',
-                grid: { type: 'none', size: 50, scaleFeet: 10 }
-              };
-            } else {
-              throw new Error('Unrecognized map file format.');
-            }
-
-            await dexieDb.scenes.put({
-              id: scene.id,
-              name: scene.name,
-              type: scene.type,
-              gridSize: scene.grid.size,
-              scaleFeet: scene.grid.scaleFeet,
-              assetUrl: scene.assetUrl
-            });
+            const scene = await importMapFile(file);
 
             context.emit('SCENE_CREATED', scene, true);
             context.emit('NOTIFICATION', {

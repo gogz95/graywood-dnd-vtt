@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { get } from 'svelte/store';
   import { getCalendarTotalHours, auditPartyStashDecay } from '../../harvest/harvestEngine';
   import { partyStashStore } from '../../../stores/sessionStore';
 
@@ -69,7 +68,7 @@
   function checkStashDecay() {
     try {
       const totalHours = getCalendarTotalHours(config);
-      const currentStash = get(partyStashStore);
+      const currentStash = partyStashStore.current;
       const { updatedItems, newlySpoiledCount } = auditPartyStashDecay(currentStash, totalHours);
       if (newlySpoiledCount > 0) {
         partyStashStore.set(updatedItems);

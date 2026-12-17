@@ -66,12 +66,14 @@
   let carouseLifestyle = $state<'modest' | 'comfortable' | 'wealthy'>('comfortable');
   let carouseDays = $state(3);
   let carouseRumorResult = $state<string | null>(null);
+  let goldError = $state<string | null>(null);
 
   function deductGold(amount: number): boolean {
     if (characterGold < amount) {
-      alert(`Insufficient gold! Requires ${amount} gp, but you only have ${characterGold} gp.`);
+      goldError = `Insufficient gold! Requires ${amount} gp, but you only have ${characterGold} gp.`;
       return false;
     }
+    goldError = null;
     characterGold -= amount;
     if (onGoldChange) onGoldChange(characterGold);
     return true;
@@ -283,6 +285,12 @@
 
       <!-- Scrollable Content Body -->
       <div class="flex-1 overflow-y-auto p-5 space-y-4">
+        {#if goldError}
+          <div class="px-3.5 py-2 rounded-lg bg-rose-950/90 border border-rose-700/70 text-rose-200 text-xs flex items-center justify-between gap-2" role="alert">
+            <span>⚠️ {goldError}</span>
+            <button type="button" onclick={() => goldError = null} class="text-rose-300 hover:text-white">✕</button>
+          </div>
+        {/if}
         
         <!-- 1. CRAFTING -->
         {#if activeTab === 'crafting'}

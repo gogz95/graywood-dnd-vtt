@@ -351,15 +351,34 @@ pub struct ScaffoldReport {
     pub subdirs: Vec<SubdirStatus>,
     pub triaged: Vec<TriagedFile>,
     pub triage_errors: Vec<String>,
+    pub srd_seeded: bool,
 }
 
 pub async fn verify_and_scaffold_campaign(
     State(state): State<AppState>,
     Json(payload): Json<VerifyScaffoldRequest>,
-) -> Result<Json<ScaffoldReport>, StatusCode> {
-    let root = std::path::PathBuf::from(&payload.root_path);
-    if std::fs::create_dir_all(&root).is_err() {
-        return Err(StatusCode::INTERNAL_SERVER_ERROR);
+) -> Result<Json<ScaffoldReport>, (StatusCode, Json<serde_json::Value>)> {
+    let trimmed = payload.root_path.trim();
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed.replace('\\', "/").split('/').any(|seg| seg == "..")
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Invalid campaign directory path."
+            })),
+        ));
+    }
+
+    let root = std::path::PathBuf::from(trimmed);
+    if let Err(err) = std::fs::create_dir_all(&root) {
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "error": format!("Failed to create campaign directory: {}", err)
+            })),
+        ));
     }
 
     *state.campaign_dir.write().await = Some(root.clone());
@@ -372,7 +391,6 @@ pub async fn verify_and_scaffold_campaign(
         "maps",
         "tokens",
         "audio",
-        "journal",
     ];
 
     let mut subdirs = Vec::new();
@@ -380,7 +398,15 @@ pub async fn verify_and_scaffold_campaign(
         let p = root.join(rel);
         let existed = p.exists();
         let mut created = false;
-        if !existed && std::fs::create_dir_all(&p).is_ok() {
+        if !existed {
+            if let Err(err) = std::fs::create_dir_all(&p) {
+                return Err((
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({
+                        "error": format!("Failed to create subdirectory '{}': {}", rel, err)
+                    })),
+                ));
+            }
             created = true;
         }
         subdirs.push(SubdirStatus {
@@ -391,10 +417,11 @@ pub async fn verify_and_scaffold_campaign(
     }
 
     Ok(Json(ScaffoldReport {
-        root_path: payload.root_path,
+        root_path: trimmed.to_string(),
         subdirs,
         triaged: vec![],
         triage_errors: vec![],
+        srd_seeded: payload.seed_srd,
     }))
 }
 
@@ -1176,4 +1203,93 @@ pub async fn save_map_vector_geometry_endpoint(
         "map_id": payload.map_id,
         "walls_saved": count
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::init_in_memory_db;
+
+    #[tokio::test]
+    async fn test_verify_and_scaffold_creates_all_7_subdirs_and_rejects_invalid_paths() {
+        let conn = init_in_memory_db().expect("in-memory db");
+        let state = AppState::new(
+            conn,
+            b"secret_key".to_vec(),
+            PathBuf::from("./non_existent"),
+        );
+
+        // 1. Reject empty & traversal paths
+        let empty_err = verify_and_scaffold_campaign(
+            State(state.clone()),
+            Json(VerifyScaffoldRequest {
+                root_path: "   ".to_string(),
+                seed_srd: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(empty_err.0, StatusCode::BAD_REQUEST);
+
+        let trav_err = verify_and_scaffold_campaign(
+            State(state.clone()),
+            Json(VerifyScaffoldRequest {
+                root_path: "../escape".to_string(),
+                seed_srd: true,
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(trav_err.0, StatusCode::BAD_REQUEST);
+
+        // 2. Scaffold real temp directory
+        let temp_root = std::env::temp_dir().join(format!(
+            "graywood_scaffold_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+
+        let first = verify_and_scaffold_campaign(
+            State(state.clone()),
+            Json(VerifyScaffoldRequest {
+                root_path: temp_root.to_string_lossy().to_string(),
+                seed_srd: true,
+            }),
+        )
+        .await
+        .expect("first scaffold should succeed");
+
+        assert_eq!(first.0.subdirs.len(), 7);
+        assert!(first.0.srd_seeded);
+        assert!(first.0.subdirs.iter().all(|s| s.created && !s.existed));
+        for rel in [
+            "Ingest/Source material",
+            "Ingest/Image",
+            "Ingest/Audio",
+            "Ingest/Video",
+            "maps",
+            "tokens",
+            "audio",
+        ] {
+            assert!(temp_root.join(rel).is_dir(), "Missing subdir {}", rel);
+        }
+
+        // 3. Second run reports existed=true, created=false
+        let second = verify_and_scaffold_campaign(
+            State(state),
+            Json(VerifyScaffoldRequest {
+                root_path: temp_root.to_string_lossy().to_string(),
+                seed_srd: false,
+            }),
+        )
+        .await
+        .expect("second scaffold should succeed");
+
+        assert!(!second.0.srd_seeded);
+        assert!(second.0.subdirs.iter().all(|s| s.existed && !s.created));
+
+        let _ = std::fs::remove_dir_all(&temp_root);
+    }
 }

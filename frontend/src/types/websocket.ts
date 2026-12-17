@@ -128,6 +128,17 @@ export type WsEvent =
       campaign_name?: string;
       /** Player session token used for reconnection — `vtt_last_player_token`. */
       token?: string;
+      role?: string;
+    }
+  | {
+      type: 'CHARACTER_SYNC';
+      character_id: string;
+      character_name: string;
+      current_hp?: number | null;
+      temp_hp?: number | null;
+      spell_slots?: Record<string, unknown> | null;
+      inventory?: unknown[] | null;
+      currency?: Record<string, unknown> | null;
     }
   | {
       type: 'AUTH_FAILURE';

@@ -2,12 +2,19 @@
 <!-- Procedural 5e Merchant Shop Generator & Transaction Drawer (the-dms-marketplace pattern) -->
 
 <script lang="ts">
-  import { get } from 'svelte/store';
+  import { untrack } from 'svelte';
   import type { CustomItemDefinition, ItemType, ItemRarity } from '../../types/item';
   import { characterStore, inventoryStore, currencyStore } from '../../../stores/characterStore';
   import type { InventoryItem, Character } from '../../types/character';
   import { generateName } from '../../services/generators/markovNameGen';
   import { forgeMagicItem } from '../../services/generators/magicItemForge';
+  import {
+    addPartyStashItem,
+    adjustPartyGoldGp,
+    getPartyGoldGp,
+  } from '../../utils/srdBaseline';
+
+  const SHOP_STORAGE_KEY = 'vtt_merchant_shop_state';
 
   export type ShopType = 'Blacksmith' | 'Herbalist/Alchemist' | 'General Store' | 'Arcane Emissary';
   export type SettlementTier = 'Village' | 'Town' | 'City';
@@ -33,17 +40,58 @@
   let searchQuery = $state<string>('');
   let statusMessage = $state<string | null>(null);
   let isPurchasing = $state<boolean>(false);
+  let partyGoldGp = $state<number>(getPartyGoldGp());
 
-  // Merchant info & inventory
+  // Merchant info & inventory (hydrated from localStorage when available)
   let merchant = $state<MerchantProfile>(generateMerchantProfile('Blacksmith', 'Town'));
   let inventory = $state<ShopInventoryItem[]>([]);
 
-  export function open() {
-    isOpen = true;
-    if (inventory.length === 0) {
-      regenerateShop();
+  function persistShopState() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(
+        SHOP_STORAGE_KEY,
+        JSON.stringify({ merchant, shopType, settlement, markupMultiplier, inventory })
+      );
+    } catch {
+      // ignore storage quota errors
     }
   }
+
+  function hydrateShopState(): boolean {
+    if (typeof localStorage === 'undefined') return false;
+    try {
+      const raw = localStorage.getItem(SHOP_STORAGE_KEY);
+      if (!raw) return false;
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.inventory) && parsed.inventory.length > 0 && parsed.merchant) {
+        merchant = parsed.merchant;
+        shopType = parsed.shopType || 'Blacksmith';
+        settlement = parsed.settlement || 'Town';
+        markupMultiplier = typeof parsed.markupMultiplier === 'number' ? parsed.markupMultiplier : 1.0;
+        inventory = parsed.inventory;
+        return true;
+      }
+    } catch {
+      // ignore corrupt storage
+    }
+    return false;
+  }
+
+  export function open() {
+    isOpen = true;
+  }
+
+  $effect(() => {
+    if (isOpen) {
+      untrack(() => {
+        partyGoldGp = getPartyGoldGp();
+        if (!hydrateShopState() && inventory.length === 0) {
+          regenerateShop();
+        }
+      });
+    }
+  });
 
   export function close() {
     isOpen = false;
@@ -190,6 +238,7 @@
     }
 
     inventory = result;
+    persistShopState();
     statusMessage = `Restocked "${merchant.shopName}" with ${inventory.length} items.`;
     setTimeout(() => {
       statusMessage = null;
@@ -201,6 +250,7 @@
       ...item,
       finalPriceGp: Math.max(1, Math.round((item.costGp || 10) * markupMultiplier))
     }));
+    persistShopState();
   }
 
   async function handlePurchase(item: ShopInventoryItem) {
@@ -211,7 +261,7 @@
 
     isPurchasing = true;
     try {
-      const currentChar = get(characterStore);
+      const currentChar = characterStore.current;
       const price = item.finalPriceGp;
 
       if (currentChar) {
@@ -242,10 +292,10 @@
 
         characterStore.update((c) => (c ? { ...c, currency: { ...wallet, gp: newGp, pp: newPp } } : null));
 
-        // Deduct in currencyStore as well if applicable
+        // Deduct from SRD gp pool as well
         currencyStore.update((curr) => ({
           ...curr,
-          concord_sovereigns: Math.max(0, curr.concord_sovereigns - price),
+          gp: Math.max(0, (curr.gp ?? 0) - price),
           updated_at: Date.now()
         }));
 
@@ -266,13 +316,22 @@
 
         inventoryStore.update((inv) => [newInvItem, ...inv]);
 
-        // Decrement shop stock
+        // Decrement shop stock & persist
         item.stock -= 1;
+        persistShopState();
         statusMessage = `Purchased "${item.name}" for ${price} GP! Transferred to ${currentChar.name}'s sheet.`;
       } else {
-        // DM guest buy
+        const currentPartyGp = getPartyGoldGp();
+        if (currentPartyGp < price) {
+          statusMessage = `Insufficient party funds: Party Treasury has ${currentPartyGp} GP, but "${item.name}" costs ${price} GP.`;
+          isPurchasing = false;
+          return;
+        }
+        partyGoldGp = adjustPartyGoldGp(-price);
+        addPartyStashItem(item.name, price);
         item.stock -= 1;
-        statusMessage = `Acquired "${item.name}" for ${price} GP (Direct DM Transfer).`;
+        persistShopState();
+        statusMessage = `Purchased "${item.name}" for ${price} GP (${partyGoldGp} GP remaining in Party Treasury).`;
       }
 
       setTimeout(() => {
@@ -429,10 +488,10 @@
       <!-- Footer -->
       <div class="shop-modal-footer">
         <div class="char-status">
-          {#if $characterStore}
-            <span>Active Actor: <strong>{$characterStore.name}</strong> • Funds: <strong>{$characterStore.currency?.gp || 0} GP</strong></span>
+          {#if characterStore.current}
+            <span>Active Actor: <strong>{characterStore.current.name}</strong> • Funds: <strong data-testid="merchant-funds-gp">{characterStore.current.currency?.gp || 0} GP</strong></span>
           {:else}
-            <span class="guest-text">No active character sheet selected. Items will be transferred in DM mode.</span>
+            <span>Party Treasury: <strong data-testid="merchant-funds-gp">{partyGoldGp} GP</strong> (5e SRD Gold)</span>
           {/if}
         </div>
         <button class="close-footer-btn" onclick={close}>Done</button>

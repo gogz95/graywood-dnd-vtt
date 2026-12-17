@@ -3,7 +3,11 @@
 // Parses tactical geometry, tokens, 5e statblocks, lore chunks, and routes assets to campaign storage.
 
 import JSZip from 'jszip';
-import { writable } from 'svelte/store';
+import {
+  ingestionProgressStore,
+  type IngestionProgressState,
+} from './ingestionProgress.svelte';
+export { ingestionProgressStore, type IngestionProgressState };
 import { sourceDb, type SourceDocument, type SourceChunk } from '../db/sourceStore';
 import { compendiumDb } from '../db/compendiumDb';
 import { mapsDb } from '../db/mapsDb';
@@ -11,6 +15,7 @@ import { parseDeterministic } from '../services/dualEngineIngest';
 import { notifyMonstersUpdated } from '../services/ingestPipeline';
 import { saveCampaignAsset, base64ToBlob } from '../services/assetStorageService';
 import { apiFetch, isBackendInCooldown } from '../network/backendHealth';
+import { extractPdfTextPages, validatePdfHeader } from './pdfRuleExtractor';
 import type { TacticalBattlemap, WorldAtlasMap, MapWall } from '../types/maps';
 
 // ── Strict TypeScript Interfaces for UVTT / dd2vtt Payloads ──────────────────
@@ -56,20 +61,6 @@ export interface UVTTPayload {
 }
 
 // ── Ingestion Result & Report Interfaces ──────────────────────────────────────
-
-export interface IngestionProgressState {
-  isActive: boolean;
-  fileName: string;
-  progressPercent: number;
-  currentStep: string;
-}
-
-export const ingestionProgressStore = writable<IngestionProgressState>({
-  isActive: false,
-  fileName: '',
-  progressPercent: 0,
-  currentStep: '',
-});
 
 export interface IngestionFileResult {
   fileName: string;
@@ -834,63 +825,62 @@ async function processPdfFile(file: File | Blob, fileName: string): Promise<Inge
   const chunks: SourceChunk[] = [];
   const categories: string[] = ['PDF Document', 'Rulebook', 'Source Material'];
 
+  try {
+    await validatePdfHeader(file);
+  } catch (err: any) {
+    return {
+      fileName,
+      format: 'PDF',
+      chunksCount: 0,
+      sizeBytes: file.size || 0,
+      categories,
+      success: false,
+      error: err?.message || `Unreadable PDF: ${fileName}`,
+    };
+  }
+
   // Save raw PDF to `Ingest/Source material/`
   await saveCampaignAsset('Ingest/Source material', fileName, file);
 
   let extractedText = '';
-
+  let pagesText: string[];
   try {
-    const pdfjsLib = await import('pdfjs-dist');
-    if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
-      try {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = (
-          await import('pdfjs-dist/build/pdf.worker.min.mjs?url')
-        ).default;
-      } catch {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = `https://unpkg.com/pdfjs-dist@${pdfjsLib.version || '4.0.379'}/build/pdf.worker.min.mjs`;
-      }
-    }
-
-    const arrayBuffer = await file.arrayBuffer();
-    const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) });
-    const pdfDoc = await loadingTask.promise;
-
-    for (let pageNum = 1; pageNum <= pdfDoc.numPages; pageNum++) {
-      const page = await pdfDoc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const pageStrings = textContent.items
-        .map((item: any) => item.str || '')
-        .filter((str: string) => str.trim().length > 0);
-
-      const rawText = pageStrings.join(' ');
-      const pageText = rawText
-        .replace(/\b\d+\s+0\s+[Rnf]\b/g, '')
-        .replace(/<<[\s\S]*?>>/g, '')
-        .replace(/\b(obj|endobj|xref|trailer|startxref)\b/g, '')
-        .trim();
-
-      if (pageText.length > 0) {
-        extractedText += `\n\n--- Page ${pageNum} ---\n\n` + pageText;
-        chunks.push({
-          id: `chunk-${docId}-${pageNum - 1}`,
-          docId,
-          docName: fileName,
-          chunkIndex: pageNum - 1,
-          sectionHeader: `${fileName} — Page ${pageNum}`,
-          text: pageText,
+    pagesText = await extractPdfTextPages(file, {
+      onProgress: (page, total) => {
+        const pct = total > 0 ? Math.round(15 + (page / total) * 70) : 20;
+        ingestionProgressStore.set({
+          isActive: true,
+          fileName,
+          progressPercent: pct,
+          currentStep: `Extracting PDF page ${page}/${total}…`,
         });
-      }
-    }
-  } catch {
-    extractedText = `PDF Document: ${fileName} (${(file.size / 1024).toFixed(1)} KB)`;
-    chunks.push({
-      id: `chunk-${docId}-0`,
-      docId,
-      docName: fileName,
-      chunkIndex: 0,
-      sectionHeader: 'PDF Document Archive',
-      text: extractedText,
+      },
     });
+  } catch (err: any) {
+    return {
+      fileName,
+      format: 'PDF',
+      chunksCount: 0,
+      sizeBytes: file.size || 0,
+      categories,
+      success: false,
+      error: err?.message || `Failed to extract PDF ${fileName}`,
+    };
+  }
+
+  for (let i = 0; i < pagesText.length; i++) {
+    const pageText = pagesText[i];
+    if (pageText.length > 0) {
+      extractedText += `\n\n--- Page ${i + 1} ---\n\n` + pageText;
+      chunks.push({
+        id: `chunk-${docId}-${i}`,
+        docId,
+        docName: fileName,
+        chunkIndex: i,
+        sectionHeader: `${fileName} — Page ${i + 1}`,
+        text: pageText,
+      });
+    }
   }
 
   const doc: SourceDocument = {

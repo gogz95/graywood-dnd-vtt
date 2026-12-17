@@ -5,7 +5,7 @@
   import ParchmentViewer from './ParchmentViewer.svelte';
   import { activePlayerHandoutStore } from '../../network/broadcastBridge';
 
-  let handout = $derived($activePlayerHandoutStore);
+  let handout = $derived(activePlayerHandoutStore.current);
 
   function handleClose() {
     activePlayerHandoutStore.set(null);

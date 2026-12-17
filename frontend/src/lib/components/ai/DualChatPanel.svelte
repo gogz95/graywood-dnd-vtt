@@ -5,6 +5,11 @@
 
   import { onMount } from 'svelte';
   import KnowledgeBaseModal from './KnowledgeBaseModal.svelte';
+  import {
+    DEFAULT_LLM_ENDPOINT,
+    sanitizeCopilotPrompt,
+    validateLlmEndpointUrl,
+  } from '$lib/utils/llmGuardrails';
 
   interface ChatMessage {
     id: string;
@@ -29,11 +34,17 @@
   const K_ARCHIVIST_KB    = 'vtt_archivist_kb';
   const K_ARCHIVIST_MODEL = 'vtt_archivist_model';
   const K_ARCHIVIST_TEMP  = 'vtt_archivist_temp';
+  const K_LLM_ENDPOINT    = 'vtt_llm_endpoint';
 
   const K_COPILOT_CHAT    = 'vtt_copilot_chat';
   const K_COPILOT_KB      = 'vtt_copilot_kb';
   const K_COPILOT_MODEL   = 'vtt_copilot_model';
   const K_COPILOT_TEMP    = 'vtt_copilot_temp';
+
+  let llmEndpoint = $state((() => {
+    const check = validateLlmEndpointUrl(localStorage.getItem(K_LLM_ENDPOINT) || '');
+    return check.ok ? check.url : DEFAULT_LLM_ENDPOINT;
+  })());
 
   // ── View Mode State ─────────────────────────────────────────────────────────
   let { initialMode = 'dual' }: { initialMode?: ViewMode } = $props();
@@ -232,16 +243,32 @@ State the exact mechanical resolution clearly, citing official actions, conditio
 Be direct, precise, and completely objective. Never include unofficial homebrew.
 ${ragContext ? `\n\nVerified Reference Material:\n${ragContext}` : ''}\n\nQuestion:`;
 
+    const endpointCheck = validateLlmEndpointUrl(llmEndpoint);
+    const promptCheck = sanitizeCopilotPrompt(raw);
+    if (!endpointCheck.ok || !promptCheck.ok) {
+      archivistGenerating = false;
+      archivistMessages = [
+        ...archivistMessages.filter(m => !m.isLoading),
+        {
+          id: `a-arch-guard-${Date.now()}`,
+          sender: 'assistant',
+          text: `[Guardrail Blocked] ${!endpointCheck.ok ? endpointCheck.error : (!promptCheck.ok ? promptCheck.error : '')}`,
+          timestamp: Date.now(),
+        },
+      ];
+      return;
+    }
+
     archivistAbort = new AbortController();
 
     try {
-      const res = await fetch('http://127.0.0.1:11434/api/generate', {
+      const res = await fetch(endpointCheck.url, {
         method: 'POST',
         signal: archivistAbort.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: archivistModel,
-          prompt: `${systemPrompt}\n${raw}`,
+          prompt: `${systemPrompt}\n${promptCheck.text}`,
           stream: false,
           options: { temperature: archivistTemp },
         }),
@@ -332,16 +359,32 @@ You assist the Dungeon Master with real-time creative improvisation:
 Keep responses snappy and focused so the DM can read them at a glance during gameplay.
 ${ragContext ? `\n\nCampaign Lore / World Context:\n${ragContext}` : ''}\n\nDM Prompt:`;
 
+    const endpointCheck = validateLlmEndpointUrl(llmEndpoint);
+    const promptCheck = sanitizeCopilotPrompt(raw);
+    if (!endpointCheck.ok || !promptCheck.ok) {
+      copilotGenerating = false;
+      copilotMessages = [
+        ...copilotMessages.filter(m => !m.isLoading),
+        {
+          id: `a-cop-guard-${Date.now()}`,
+          sender: 'assistant',
+          text: `[Guardrail Blocked] ${!endpointCheck.ok ? endpointCheck.error : (!promptCheck.ok ? promptCheck.error : '')}`,
+          timestamp: Date.now(),
+        },
+      ];
+      return;
+    }
+
     copilotAbort = new AbortController();
 
     try {
-      const res = await fetch('http://127.0.0.1:11434/api/generate', {
+      const res = await fetch(endpointCheck.url, {
         method: 'POST',
         signal: copilotAbort.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           model: copilotModel,
-          prompt: `${systemPrompt}\n${raw}`,
+          prompt: `${systemPrompt}\n${promptCheck.text}`,
           stream: false,
           options: { temperature: copilotTemp },
         }),

@@ -18,6 +18,7 @@ import type { TacticalBattlemap, MapWall } from '../../types/maps';
 import type { IngestQueueItem } from './ingestTypes';
 import type { VisionSource } from '../../canvas/LightShadowRenderer';
 import { canvasStore } from '../../../stores/canvasStore.svelte';
+import { apiFetch } from '../../network/backendHealth';
 import JSZip from 'jszip';
 
 function createTacticalMapRecord(
@@ -98,8 +99,8 @@ async function persistMapVectorToBackend(
       await win.__TAURI__.core.invoke('save_map_vector_geometry', { request: req });
       return;
     }
-  } catch {
-    // fallback
+  } catch (err) {
+    console.warn('[SubsystemRouter] Tauri vector geometry invoke unavailable; using HTTP:', err);
   }
   try {
     await fetch('/api/campaign/save-map-vector', {
@@ -124,14 +125,28 @@ async function getItemText(item: IngestQueueItem): Promise<string> {
   if (item.content) {
     raw = item.content;
   } else if (item.file) {
-    raw = await (item.file as Blob).text();
+    const file = item.file as Blob;
+    if (file.size === 0) {
+      throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
+    }
+    raw = await file.text();
   } else if (item.fullPath) {
-    const cleanRel = (item.relativePath || '').replace(/\\/g, '/');
-    const res = await fetch(`/api/campaign/assets/${cleanRel}`);
-    if (res.ok) raw = await res.text();
+    const cleanRel = (item.relativePath || item.name || '').replace(/\\/g, '/');
+    const res = await apiFetch(`/api/campaign/assets/${encodeURI(cleanRel)}`);
+    if (!res) {
+      throw new Error(
+        `Cannot read "${item.name}": local backend is offline. Add the file via Browse or Drag & Drop to ingest in browser mode.`
+      );
+    }
+    if (!res.ok) {
+      throw new Error(`Source file missing or unreadable ("${item.name}", HTTP ${res.status}).`);
+    }
+    raw = await res.text();
+  } else {
+    throw new Error(`Source file "${item.name}" has no readable file handle or path.`);
   }
-  if (!raw) {
-    throw new Error(`Cannot read text for ${item.name}: empty or missing content`);
+  if (!raw.trim()) {
+    throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
   }
   const parsed = await parseItemInWorker(item, raw);
   if (parsed.status === 'failed' || typeof parsed.text !== 'string') {
@@ -145,13 +160,30 @@ async function getItemText(item: IngestQueueItem): Promise<string> {
  */
 async function getItemBlob(item: IngestQueueItem): Promise<Blob> {
   if (item.file) {
-    return item.file as Blob;
+    const file = item.file as Blob;
+    if (file.size === 0) {
+      throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
+    }
+    return file;
   }
   if (item.fullPath) {
-    const res = await fetch(`/api/campaign/assets/${item.relativePath}`);
-    if (res.ok) return await res.blob();
+    const cleanRel = (item.relativePath || item.name || '').replace(/\\/g, '/');
+    const res = await apiFetch(`/api/campaign/assets/${encodeURI(cleanRel)}`);
+    if (!res) {
+      throw new Error(
+        `Cannot read "${item.name}": local backend is offline. Add the file via Browse or Drag & Drop to ingest in browser mode.`
+      );
+    }
+    if (!res.ok) {
+      throw new Error(`Source file missing or unreadable ("${item.name}", HTTP ${res.status}).`);
+    }
+    const blob = await res.blob();
+    if (blob.size === 0) {
+      throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
+    }
+    return blob;
   }
-  return new Blob([]);
+  throw new Error(`Source file "${item.name}" has no readable file handle or path.`);
 }
 
 /**
@@ -212,12 +244,22 @@ async function routeSourceMaterial(
     }
 
     const blob = await getItemBlob(item);
-    const result = await extractAndStoreCompendiumSource(blob, item.name);
+    const result = await extractAndStoreCompendiumSource(blob, item.name, (pct, msg) => {
+      onProgress?.(Math.min(95, 30 + Math.round(pct * 0.65)), msg);
+    });
     await notifyMonstersUpdated();
-    const totalFound = result.monstersExtracted.length + result.spellsExtracted.length + result.facilitiesExtracted.length + result.tablesExtracted.length;
-    const summary = totalFound > 0
-      ? `Extracted ${result.monstersExtracted.length} monsters, ${result.spellsExtracted.length} spells, ${result.tablesExtracted.length} tables`
-      : 'No statblocks found (Narrative/Reference Source)';
+    const totalFound =
+      result.monstersExtracted.length +
+      result.spellsExtracted.length +
+      result.facilitiesExtracted.length +
+      result.itemsExtracted.length +
+      result.tablesExtracted.length;
+    const summary =
+      totalFound > 0
+        ? `Extracted ${result.monstersExtracted.length} monsters, ${result.spellsExtracted.length} spells, ${result.itemsExtracted.length} items, ${result.tablesExtracted.length} tables`
+        : result.warnings.length > 0
+          ? result.warnings[0]
+          : 'No statblocks found (Narrative/Reference Source)';
     return {
       success: true,
       summary,
@@ -369,8 +411,8 @@ async function routeSourceMaterial(
     try {
       const ingestResults = await ingestUniversalFile(blob, item.name);
       chunkCount = ingestResults.reduce((acc, r) => acc + r.chunksCount, 0);
-    } catch {
-      // Non-blocking source chunking fallback
+    } catch (err) {
+      console.warn('[SubsystemRouter] Source chunking fallback warning:', err);
     }
   }
 

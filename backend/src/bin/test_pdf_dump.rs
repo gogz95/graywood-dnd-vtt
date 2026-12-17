@@ -26,7 +26,8 @@ fn main() {
 
     let mut file = File::open(pdf_path).expect("Failed to open PDF file");
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).expect("Failed to read PDF bytes");
+    file.read_to_end(&mut bytes)
+        .expect("Failed to read PDF bytes");
     println!("File size: {} bytes", bytes.len());
 
     // 1. Table of Contents / Outline Bookmarks
@@ -34,7 +35,10 @@ fn main() {
         Ok(toc) => {
             println!("\n--- Outline / Bookmarks ---");
             println!("Estimated total pages: {}", toc.total_pages);
-            println!("Total bookmark entries mapped: {}", toc.entity_page_map.len());
+            println!(
+                "Total bookmark entries mapped: {}",
+                toc.entity_page_map.len()
+            );
             let mut entries: Vec<(&String, &usize)> = toc.entity_page_map.iter().collect();
             entries.sort_by_key(|e| e.1);
             for (idx, (title, page)) in entries.iter().take(10).enumerate() {
@@ -70,7 +74,10 @@ fn main() {
         );
 
         if page_num == 2 || page_num == 3 {
-            println!("\n>>> Sample Snippet (First 500 chars of Page {}):", page_num);
+            println!(
+                "\n>>> Sample Snippet (First 500 chars of Page {}):",
+                page_num
+            );
             let snippet: String = raw_text.chars().take(500).collect();
             println!("----------------------------------------");
             println!("{}", snippet);

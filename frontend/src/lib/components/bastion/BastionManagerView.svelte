@@ -138,6 +138,7 @@
   // Facility Installation Modal State
   let showInstallModal = $state(false);
   let feedbackMessage = $state<string | null>(null);
+  let confirmDemolish = $state(false);
 
   function loadState() {
     try {
@@ -214,7 +215,13 @@
   }
 
   function demolishHolding() {
-    if (!confirm('Are you certain you wish to surrender this Municipal Land Charter and abandon holdings?')) return;
+    if (!confirmDemolish) {
+      confirmDemolish = true;
+      flash('Click Abandon Holding again within 5s to surrender this Land Charter.');
+      setTimeout(() => { confirmDemolish = false; }, 5000);
+      return;
+    }
+    confirmDemolish = false;
     holding = null;
     saveState();
     flash('Holding decommissioned. Returned to zero-state.');
@@ -390,10 +397,10 @@
 
         <button
           onclick={demolishHolding}
-          class="p-2 bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300 rounded-xl text-xs transition-colors"
+          class="p-2 rounded-xl text-xs transition-colors {confirmDemolish ? 'bg-rose-700 text-white font-bold px-3' : 'bg-slate-800 hover:bg-rose-900/60 text-slate-400 hover:text-rose-300'}"
           title="Surrender Land Charter"
         >
-          🗑️
+          {confirmDemolish ? 'Confirm Abandon?' : '🗑️'}
         </button>
       </div>
     {/if}

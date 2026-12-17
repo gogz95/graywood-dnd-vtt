@@ -97,8 +97,8 @@ class CampaignDirectoryStore {
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
           this.dirInfo = parsed as CampaignDirInfo;
         }
-      } catch {
-        // corrupted info cache; ignore
+      } catch (err) {
+        console.warn('[campaignDirectoryStore] Ignoring corrupted cached dirInfo:', err);
       }
     }
   }
@@ -114,8 +114,8 @@ class CampaignDirectoryStore {
           }
         }
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[campaignDirectoryStore] Dexie initFromDexie fallback:', err);
     }
   }
 
@@ -129,8 +129,8 @@ class CampaignDirectoryStore {
     if (this.dirInfo) {
       try {
         safeStorageSetItem(STORAGE_KEY_INFO, JSON.stringify(this.dirInfo));
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[campaignDirectoryStore] Failed persisting dirInfo:', err);
       }
     } else {
       safeStorageRemoveItem(STORAGE_KEY_INFO);
@@ -188,8 +188,8 @@ class CampaignDirectoryStore {
           await this.setDirectory(this.directoryPath);
         }
       }
-    } catch {
-      // fallback in offline mode
+    } catch (err) {
+      console.warn('[campaignDirectoryStore] Refresh falling back to cached directory state:', err);
     }
     await this.loadAssetList();
   }
@@ -203,8 +203,8 @@ class CampaignDirectoryStore {
         this.activeAssetList = files;
         return files;
       }
-    } catch {
-      // fallback
+    } catch (err) {
+      console.warn('[campaignDirectoryStore] Asset list fetch fallback:', err);
     }
     return this.activeAssetList;
   }
@@ -232,8 +232,8 @@ class CampaignDirectoryStore {
         try {
           const mod = '@tauri-apps/plugin-dialog';
           dialog = await import(/* @vite-ignore */ mod);
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[campaignDirectoryStore] Tauri dialog module unavailable:', err);
         }
       }
 
@@ -257,12 +257,17 @@ class CampaignDirectoryStore {
         return null;
       }
 
-      const res = await fetch('/api/campaign/directory/select', {
+      const res = await apiFetch('/api/campaign/directory/select', {
         method: 'POST',
+        timeoutMs: 60_000,
       });
 
+      if (!res) {
+        return null;
+      }
+
       if (!res.ok) {
-        throw new Error(`Failed to select directory: ${res.statusText}`);
+        throw new Error(`Failed to select directory: HTTP ${res.status}`);
       }
 
       const data: any = await res.json();
@@ -303,19 +308,50 @@ class CampaignDirectoryStore {
     }
   }
 
+  applyLocalDirectory(
+    rootPath: string,
+    subdirs?: Array<{ path: string }>
+  ): CampaignDirInfo {
+    const cleanPath = rootPath.trim();
+    const subfolders: SubfolderStats[] = (subdirs ?? []).map((s) => ({
+      name: s.path,
+      path: s.path,
+      file_count: 0,
+    }));
+    const cleanInfo: CampaignDirInfo = {
+      root_path: cleanPath,
+      name: cleanPath.split(/[\\/]/).filter(Boolean).pop() || 'Campaign',
+      subfolders,
+    };
+    this.dirInfo = cleanInfo;
+    this.directoryPath = cleanPath;
+    this.errorMessage = null;
+    this.persist();
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('vtt:campaign-directory-changed', { detail: cleanInfo })
+      );
+    }
+    return cleanInfo;
+  }
+
   async setDirectory(path: string): Promise<CampaignDirInfo | null> {
     this.isLoading = true;
     this.errorMessage = null;
 
     try {
-      const res = await fetch('/api/campaign/directory/set', {
+      const res = await apiFetch('/api/campaign/directory/set', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ path }),
       });
 
+      if (!res) {
+        return this.applyLocalDirectory(path);
+      }
+
       if (!res.ok) {
-        throw new Error(`Failed to set directory: ${res.statusText}`);
+        throw new Error(`Failed to set directory: HTTP ${res.status}`);
       }
 
       const data: any = await res.json();

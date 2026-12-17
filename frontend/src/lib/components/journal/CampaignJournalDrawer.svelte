@@ -8,6 +8,7 @@
   import { sendWsEvent } from '../../../stores/websocketStore';
   import { broadcaster } from '../../services/broadcaster';
   import StatblockDrawer, { type SelectedCompendiumEntry } from '../compendium/StatblockDrawer.svelte';
+  import { escapeHtml, sanitizeUrl, sanitizeRenderedHtml } from '$lib/utils/htmlSanitizer';
 
   let {
     isOpen = $bindable(false),
@@ -370,25 +371,31 @@
   function renderMarkdownToHtml(markdown: string): string {
     if (!markdown) return '';
 
-    let html = markdown
-      // Escape raw HTML tags
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
+    let html = escapeHtml(markdown)
       // Headers
       .replace(/^### (.*$)/gim, '<h3 class="text-base font-bold text-zinc-100 mt-4 mb-2 pb-1 border-b border-zinc-800">$1</h3>')
       .replace(/^## (.*$)/gim, '<h2 class="text-lg font-bold text-amber-200 mt-5 mb-2 pb-1 border-b border-zinc-800">$1</h2>')
       .replace(/^# (.*$)/gim, '<h1 class="text-xl font-extrabold text-zinc-100 mt-2 mb-3 pb-1.5 border-b border-zinc-700/80">$1</h1>')
       // Blockquotes
-      .replace(/^\> (.*$)/gim, '<blockquote class="border-l-4 border-amber-500/70 pl-3 py-1 my-3 italic text-zinc-300 bg-amber-500/5 rounded-r">$1</blockquote>')
+      .replace(/^&gt;\s*(.*$)/gim, '<blockquote class="border-l-4 border-amber-500/70 pl-3 py-1 my-3 italic text-zinc-300 bg-amber-500/5 rounded-r">$1</blockquote>')
       // Bold & Italic
       .replace(/\*\*\*(.*?)\*\*\*/gim, '<strong><em>$1</em></strong>')
       .replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-zinc-100">$1</strong>')
       .replace(/\*(.*?)\*/gim, '<em class="italic text-zinc-300">$1</em>')
       // Images ![alt](url)
-      .replace(/!\[(.*?)\]\((.*?)\)/gim, '<div class="my-3 rounded-lg overflow-hidden border border-zinc-800"><img src="$2" alt="$1" class="max-h-64 mx-auto object-contain" /><p class="text-[11px] text-center text-zinc-500 py-1 bg-zinc-900/60">$1</p></div>')
+      .replace(/!\[(.*?)\]\((.*?)\)/gim, (_m, alt, rawUrl) => {
+        const safeUrl = sanitizeUrl(rawUrl);
+        if (!safeUrl) return alt;
+        const safeHref = escapeHtml(safeUrl);
+        return `<div class="my-3 rounded-lg overflow-hidden border border-zinc-800"><img src="${safeHref}" alt="${alt}" class="max-h-64 mx-auto object-contain" /><p class="text-[11px] text-center text-zinc-500 py-1 bg-zinc-900/60">${alt}</p></div>`;
+      })
       // Standard links
-      .replace(/\[(.*?)\]\((.*?)\)/gim, '<a href="$2" target="_blank" rel="noopener" class="text-sky-400 hover:underline">$1</a>')
+      .replace(/\[(.*?)\]\((.*?)\)/gim, (_m, label, rawUrl) => {
+        const safeUrl = sanitizeUrl(rawUrl);
+        if (!safeUrl) return label;
+        const safeHref = escapeHtml(safeUrl);
+        return `<a href="${safeHref}" target="_blank" rel="noopener noreferrer" class="text-sky-400 hover:underline">${label}</a>`;
+      })
       // Unordered lists
       .replace(/^\s*-\s+(.*$)/gim, '<li class="ml-4 list-disc text-zinc-300 mb-1">$1</li>')
       // Line breaks
@@ -397,13 +404,13 @@
     // Replace [[Compendium Tag]] with interactive chip buttons
     html = html.replace(/\[\[(.*?)\]\]/g, (_match, tag) => {
       const clean = tag.trim();
-      return `<button type="button" class="compendium-chip inline-flex items-center gap-1 px-2 py-0.5 my-0.5 rounded-full text-xs font-medium bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer transition-all active:scale-95" data-tag="${clean}">
+      return `<button type="button" class="compendium-chip inline-flex items-center gap-1 px-2 py-0.5 my-0.5 rounded-full text-xs font-medium bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 cursor-pointer transition-all active:scale-95" data-tag="${escapeHtml(clean)}">
         <span class="text-[10px]">✨</span>
         <span>${clean}</span>
       </button>`;
     });
 
-    return `<div class="prose prose-invert max-w-none text-sm text-zinc-200">${html}</div>`;
+    return sanitizeRenderedHtml(`<div class="prose prose-invert max-w-none text-sm text-zinc-200">${html}</div>`);
   }
 
   function handlePreviewClick(e: MouseEvent) {

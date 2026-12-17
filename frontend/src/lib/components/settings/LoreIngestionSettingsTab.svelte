@@ -19,6 +19,7 @@
   let existingDocuments = $state<SourceDocument[]>([]);
   let activityLogs = $state<IngestionFileResult[]>([]);
   let folderInputEl = $state<HTMLInputElement | null>(null);
+  let confirmHardReset = $state(false);
 
   // Homebrew Suggestion Modal State
   let showSuggestionModal = $state(false);
@@ -140,25 +141,29 @@
 
   // ── Hard Reset Compendium Cache (Part 4) ──────────────────────────────────
   async function handleHardResetCompendiumCache() {
-    if (confirm('HARD RESET: Purge all documents, chunks, and lore from cache without re-seeding dummy records?')) {
-      isProcessing = true;
-      try {
-        await sourceDb.documents.clear();
-        await sourceDb.chunks.clear();
-        loreGraphStore.clearAll();
-        if (typeof localStorage !== 'undefined') {
-          localStorage.setItem('vtt_seeds_initialized', 'true');
-          localStorage.removeItem('vtt_lore_entities');
-          localStorage.removeItem('vtt_lore_relationships');
-        }
-        await loadExistingDocs();
-        activityLogs = [];
-        progressStatus = 'Compendium cache hard reset complete. Zero mock data retained.';
-      } catch (err: any) {
-        errorMessage = 'Failed during hard reset: ' + err?.message;
-      } finally {
-        isProcessing = false;
+    if (!confirmHardReset) {
+      confirmHardReset = true;
+      setTimeout(() => { confirmHardReset = false; }, 5000);
+      return;
+    }
+    confirmHardReset = false;
+    isProcessing = true;
+    try {
+      await sourceDb.documents.clear();
+      await sourceDb.chunks.clear();
+      loreGraphStore.clearAll();
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('vtt_seeds_initialized', 'true');
+        localStorage.removeItem('vtt_lore_entities');
+        localStorage.removeItem('vtt_lore_relationships');
       }
+      await loadExistingDocs();
+      activityLogs = [];
+      progressStatus = 'Compendium cache hard reset complete. Zero mock data retained.';
+    } catch (err: any) {
+      errorMessage = 'Failed during hard reset: ' + err?.message;
+    } finally {
+      isProcessing = false;
     }
   }
 </script>
@@ -176,15 +181,26 @@
     </div>
 
     <!-- Hard Reset Compendium Cache Button (Part 4) -->
-    <button
-      type="button"
-      onclick={handleHardResetCompendiumCache}
-      class="px-3.5 py-1.5 bg-rose-950/80 hover:bg-rose-900 border border-rose-800/80 text-rose-200 text-xs font-bold rounded-xl transition-all shadow-sm flex items-center gap-1.5"
-      title="Purge all documents, chunks, and lore cache without re-seeding dummy records"
-    >
-      <span>💥</span>
-      <span>Hard Reset Compendium Cache</span>
-    </button>
+    <div class="flex items-center gap-2">
+      {#if confirmHardReset}
+        <button
+          type="button"
+          onclick={() => confirmHardReset = false}
+          class="px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-xl"
+        >
+          Cancel
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={handleHardResetCompendiumCache}
+        class="px-3.5 py-1.5 border text-xs font-bold rounded-xl transition-all shadow-sm flex items-center gap-1.5 {confirmHardReset ? 'bg-rose-700 hover:bg-rose-600 border-rose-500 text-white' : 'bg-rose-950/80 hover:bg-rose-900 border-rose-800/80 text-rose-200'}"
+        title="Purge all documents, chunks, and lore cache without re-seeding dummy records"
+      >
+        <span>💥</span>
+        <span>{confirmHardReset ? 'Confirm Hard Reset?' : 'Hard Reset Compendium Cache'}</span>
+      </button>
+    </div>
   </div>
 
   <!-- Folder Scanning & Drag-and-Drop Dropzone -->

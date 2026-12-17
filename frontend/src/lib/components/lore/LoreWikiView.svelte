@@ -52,6 +52,7 @@
 
   // ── Entity Edit Mode & @mention Autocomplete ───────────────────────────────
   let isEditing = $state(false);
+  let confirmDeleteEntityId = $state<string | null>(null);
   let editName = $state('');
   let editSummary = $state('');
   let editBody = $state('');
@@ -719,17 +720,34 @@
             </div>
 
             <!-- Danger Zone: Delete Entity -->
-            <div class="pt-4 border-t border-slate-900 flex justify-end">
-              <button
-                onclick={() => {
-                  if (confirm(`Delete entity "${activeEntity.name}" and all associated relationships?`)) {
+            <div class="pt-4 border-t border-slate-900 flex items-center justify-end gap-2">
+              {#if confirmDeleteEntityId === activeEntity.id}
+                <button
+                  type="button"
+                  onclick={() => {
                     loreGraphStore.deleteEntity(activeEntity.id);
-                  }
-                }}
-                class="text-[11px] text-rose-500 hover:text-rose-400 transition-colors"
-              >
-                🗑️ Delete Record
-              </button>
+                    confirmDeleteEntityId = null;
+                  }}
+                  class="text-[11px] px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white font-semibold"
+                >
+                  Confirm Delete "{activeEntity.name}"
+                </button>
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteEntityId = null)}
+                  class="text-[11px] text-slate-400 hover:text-slate-200"
+                >
+                  Cancel
+                </button>
+              {:else}
+                <button
+                  type="button"
+                  onclick={() => (confirmDeleteEntityId = activeEntity.id)}
+                  class="text-[11px] text-rose-500 hover:text-rose-400 transition-colors"
+                >
+                  🗑️ Delete Record
+                </button>
+              {/if}
             </div>
           </div>
         {:else}

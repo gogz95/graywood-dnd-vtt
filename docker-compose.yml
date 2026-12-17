@@ -1,0 +1,38 @@
+services:
+  graywood-vtt:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: graywood-vtt-server
+    restart: unless-stopped
+    environment:
+      GRAYWOOD_HOST: 0.0.0.0:4242
+      GRAYWOOD_DB_PATH: /data/campaign.db
+      GRAYWOOD_ASSETS_DIR: /app/dist
+      GRAYWOOD_SECRET_KEY: ${GRAYWOOD_SECRET_KEY:-graywood-selfhost-change-me-key}
+    volumes:
+      - graywood_data:/data
+    expose:
+      - "4242"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:4242/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: graywood-vtt-nginx
+    restart: unless-stopped
+    ports:
+      - "${GRAYWOOD_PUBLIC_PORT:-8080}:80"
+    volumes:
+      - ./deploy/nginx/graywood.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      graywood-vtt:
+        condition: service_healthy
+
+volumes:
+  graywood_data:
+    driver: local

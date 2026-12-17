@@ -148,8 +148,8 @@ export function clearLocalAuth(): void {
     sessionStorage.removeItem(COMPANION_AUTH_STORAGE_KEYS.roomCode);
     sessionStorage.removeItem(COMPANION_AUTH_STORAGE_KEYS.token);
     sessionStorage.removeItem(COMPANION_AUTH_STORAGE_KEYS.playerId);
-  } catch {
-    // storage unavailable / quota — nothing to clear
+  } catch (err) {
+    console.warn('[companionSync] Failed clearing local auth:', err);
   }
 }
 
@@ -189,8 +189,8 @@ function handleMessage(event: MessageEvent): void {
     for (const listener of Array.from(subscribers)) {
       try {
         listener(data.payload);
-      } catch {
-        // isolate subscriber faults so one bad listener cannot break the fan-out
+      } catch (err) {
+        console.warn('[companionSync] Auth subscriber fault:', err);
       }
     }
     return;
@@ -200,7 +200,9 @@ function handleMessage(event: MessageEvent): void {
     for (const listener of Array.from(viewportSubscribers)) {
       try {
         listener(data.payload);
-      } catch {}
+      } catch (err) {
+        console.warn('[companionSync] Viewport subscriber fault:', err);
+      }
     }
     return;
   }
@@ -209,7 +211,9 @@ function handleMessage(event: MessageEvent): void {
     for (const listener of Array.from(pingSubscribers)) {
       try {
         listener(data.payload);
-      } catch {}
+      } catch (err) {
+        console.warn('[companionSync] Ping subscriber fault:', err);
+      }
     }
     return;
   }
@@ -249,8 +253,8 @@ function detachChannelIfIdle(): void {
       channel.removeEventListener('message', messageHandler);
     }
     channel.close();
-  } catch {
-    // already closed / detached
+  } catch (err) {
+    console.warn('[companionSync] Channel detach failed:', err);
   }
 
   channel = null;

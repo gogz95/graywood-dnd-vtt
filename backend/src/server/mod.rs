@@ -32,10 +32,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/assets/upload",
             post(upload_asset_handler).layer(DefaultBodyLimit::max(100 * 1024 * 1024)),
         )
-        .route(
-            "/api/proxy/llm",
-            post(ollama_proxy_handler),
-        )
+        .route("/api/proxy/llm", post(ollama_proxy_handler))
         // 2. Compendium Query Endpoints
         .route(
             "/api/compendium/classes",
@@ -153,10 +150,7 @@ pub fn create_router(state: AppState) -> Router {
             "/api/plugins/sideload",
             post(routes::plugins::sideload_plugin_route),
         )
-        .route(
-            "/plugins/*path",
-            get(routes::plugins::serve_plugin_static),
-        )
+        .route("/plugins/*path", get(routes::plugins::serve_plugin_static))
         // 5. DM Encounter Tracker & Monster Spawning Endpoints
         .route("/api/encounter/active", get(routes::encounter::get_active))
         .route(
@@ -254,7 +248,8 @@ pub fn create_router(state: AppState) -> Router {
             post(companion_hub::assign_token_owners),
         )
         .route("/ws/companion", get(companion_hub::companion_ws_handler))
-        // 10. System & Local Network Discovery
+        // 10. System & Local Network Discovery & Health Check
+        .route("/api/health", get(health_handler))
         .route(
             "/api/system/connection-info",
             get(routes::system::get_connection_info),
@@ -287,13 +282,23 @@ pub async fn bind_dynamic_listener(
     ))
 }
 
-/// Runs the local-first embedded Axum server inside Tauri 2 running on Tokio
-/// with dynamic port fallback (4242..=4252).
+/// Runs the local-first embedded Axum server inside Tauri 2 or headless mode running on Tokio
+/// with dynamic port fallback (4242..=4252) when using the default bind address.
 pub async fn run_server(
     state: AppState,
-    _bind_addr: &str,
+    bind_addr: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let (listener, port) = bind_dynamic_listener(4242, 4252).await?;
+    let env_host = std::env::var("GRAYWOOD_HOST")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
+    let effective_bind = env_host.as_deref().unwrap_or(bind_addr);
+    let (listener, port) = if effective_bind == DEFAULT_SERVER_ADDR {
+        bind_dynamic_listener(4242, 4252).await?
+    } else {
+        let listener = tokio::net::TcpListener::bind(effective_bind).await?;
+        let port = listener.local_addr()?.port();
+        (listener, port)
+    };
     state
         .bound_port
         .store(port, std::sync::atomic::Ordering::Relaxed);
@@ -319,6 +324,15 @@ pub async fn run_server(
     Ok(())
 }
 
+async fn health_handler(State(state): State<AppState>) -> axum::Json<serde_json::Value> {
+    let port = state.bound_port.load(std::sync::atomic::Ordering::Relaxed);
+    axum::Json(serde_json::json!({
+        "status": "ok",
+        "service": "graywood-vtt",
+        "port": port
+    }))
+}
+
 async fn api_not_found_handler(
     OriginalUri(uri): OriginalUri,
 ) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
@@ -336,11 +350,13 @@ async fn upload_asset_handler(
     mut multipart: axum::extract::Multipart,
 ) -> Result<axum::Json<serde_json::Value>, (axum::http::StatusCode, String)> {
     let mut category = "maps".to_string();
-    let mut file_ext = "png".to_string();
     let mut file_bytes = Vec::new();
 
     while let Some(mut field) = multipart.next_field().await.map_err(|e| {
-        (axum::http::StatusCode::BAD_REQUEST, format!("Multipart error: {}", e))
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("Multipart error: {}", e),
+        )
     })? {
         let field_name = field.name().map(|s| s.to_string());
         if field_name.as_deref() == Some("category") {
@@ -354,29 +370,28 @@ async fn upload_asset_handler(
         }
 
         let fname = field.file_name().map(|s| s.to_string());
-        if fname.is_some() || field_name.as_deref() == Some("file") || field_name.as_deref() == Some("asset") {
-            if let Some(ref name) = fname {
-                if let Some(ext) = std::path::Path::new(name).extension().and_then(|e| e.to_str()) {
-                    file_ext = ext.trim_start_matches('.').to_lowercase();
-                }
-            }
+        if fname.is_some()
+            || field_name.as_deref() == Some("file")
+            || field_name.as_deref() == Some("asset")
+        {
             while let Some(chunk) = field.chunk().await.map_err(|e| {
-                (axum::http::StatusCode::BAD_REQUEST, format!("Chunk read error: {}", e))
+                (
+                    axum::http::StatusCode::BAD_REQUEST,
+                    format!("Chunk read error: {}", e),
+                )
             })? {
                 file_bytes.extend_from_slice(&chunk);
             }
         }
     }
 
-    if file_bytes.is_empty() {
-        return Err((axum::http::StatusCode::BAD_REQUEST, "File is empty".to_string()));
-    }
+    let verified_ext = crate::api::assets::validate_upload_magic(&file_bytes, &category)?;
 
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(&file_bytes);
     let hash_hex = hex::encode(hasher.finalize());
-    let filename = format!("{}.{}", &hash_hex[..16], file_ext);
+    let filename = format!("{}.{}", &hash_hex[..16], verified_ext);
 
     let app_data_dir = std::path::PathBuf::from("./app_data/assets").join(&category);
     let _ = tokio::fs::create_dir_all(&app_data_dir).await;
@@ -393,9 +408,32 @@ async fn upload_asset_handler(
 async fn ollama_proxy_handler(
     axum::Json(payload): axum::Json<serde_json::Value>,
 ) -> Result<axum::response::Response, (axum::http::StatusCode, String)> {
+    if let Some(model_val) = payload.get("model").and_then(|v| v.as_str()) {
+        if model_val.is_empty()
+            || model_val.len() > 128
+            || !model_val
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+        {
+            return Err((
+                axum::http::StatusCode::BAD_REQUEST,
+                "Invalid LLM model identifier".to_string(),
+            ));
+        }
+    }
+
     let body_str = serde_json::to_string(&payload).map_err(|e| {
-        (axum::http::StatusCode::BAD_REQUEST, format!("Invalid JSON payload: {}", e))
+        (
+            axum::http::StatusCode::BAD_REQUEST,
+            format!("Invalid JSON payload: {}", e),
+        )
     })?;
+    if body_str.len() > 256 * 1024 {
+        return Err((
+            axum::http::StatusCode::PAYLOAD_TOO_LARGE,
+            "LLM prompt payload exceeds 256 KB safety limit".to_string(),
+        ));
+    }
 
     let endpoint = if payload.get("messages").is_some() {
         "/api/chat"
@@ -403,8 +441,20 @@ async fn ollama_proxy_handler(
         "/api/generate"
     };
 
+    use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut stream = tokio::net::TcpStream::connect("127.0.0.1:11434").await.map_err(|e| {
+    let mut stream = tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::net::TcpStream::connect("127.0.0.1:11434"),
+    )
+    .await
+    .map_err(|_| {
+        (
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "Timed out connecting to Ollama at 127.0.0.1:11434".to_string(),
+        )
+    })?
+    .map_err(|e| {
         (
             axum::http::StatusCode::BAD_GATEWAY,
             format!("Failed to connect to Ollama at 127.0.0.1:11434: {}", e),
@@ -426,12 +476,20 @@ async fn ollama_proxy_handler(
     })?;
 
     let mut resp_bytes = Vec::new();
-    stream.read_to_end(&mut resp_bytes).await.map_err(|e| {
-        (
-            axum::http::StatusCode::BAD_GATEWAY,
-            format!("Failed to read response from Ollama: {}", e),
-        )
-    })?;
+    tokio::time::timeout(Duration::from_secs(15), stream.read_to_end(&mut resp_bytes))
+        .await
+        .map_err(|_| {
+            (
+                axum::http::StatusCode::GATEWAY_TIMEOUT,
+                "Timed out waiting for Ollama response".to_string(),
+            )
+        })?
+        .map_err(|e| {
+            (
+                axum::http::StatusCode::BAD_GATEWAY,
+                format!("Failed to read response from Ollama: {}", e),
+            )
+        })?;
 
     if let Some(pos) = resp_bytes.windows(4).position(|w| w == b"\r\n\r\n") {
         let headers_part = &resp_bytes[..pos];
@@ -748,6 +806,27 @@ mod tests {
         let json: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"], "not_found");
         assert_eq!(json["path"], "/api/does-not-exist/probe");
+    }
+
+    #[tokio::test]
+    async fn test_api_health_returns_ok_json() {
+        let (app, _) = setup_test_app();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 1024 * 16).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "ok");
+        assert_eq!(json["service"], "graywood-vtt");
     }
 
     #[tokio::test]

@@ -61,7 +61,7 @@
   const char = $derived({
     ...fallbackChar,
     ...(characterOverride || {}),
-    ...($characterStore || {}),
+    ...(characterStore.current || {}),
   });
 
   // ── 5e Mechanics Math ──────────────────────────────────────────────────────
@@ -215,7 +215,7 @@
   ]);
 
   function getRemainingSlots(level: number): number {
-    const tracker = $spellSlotsStore.find((s) => s.level === level);
+    const tracker = spellSlotsStore.current.find((s) => s.level === level);
     if (!tracker) return 0;
     return Math.max(0, tracker.total - tracker.used);
   }
@@ -887,7 +887,7 @@
               </h3>
 
               <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                {#each $classResourcesStore as res (res.id)}
+                {#each classResourcesStore.current as res (res.id)}
                   <div class="p-3.5 bg-slate-950 rounded-2xl border border-slate-800 flex flex-col justify-between space-y-2">
                     <div class="flex items-start justify-between">
                       <span class="text-xs font-bold text-slate-200">{res.name}</span>
@@ -942,7 +942,7 @@
               </h3>
 
               <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-                {#each $spellSlotsStore as slot}
+                {#each spellSlotsStore.current as slot}
                   {@const remaining = Math.max(0, slot.total - slot.used)}
                   <div class="p-3 bg-slate-950 rounded-2xl border border-slate-800 flex flex-col justify-between gap-2 hover:border-slate-700 transition-colors">
                     <div class="flex items-center justify-between">

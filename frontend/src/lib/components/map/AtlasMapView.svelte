@@ -22,6 +22,7 @@
   let currentAtlas = $state<WorldAtlasMap | null>(null);
   let selectedPin = $state<MapPoiPin | null>(null);
   let isUploading = $state(false);
+  let importError = $state<string | null>(null);
 
   // Tactical map linking & Pin editor
   let tacticalMapsList = $state<TacticalBattlemap[]>([]);
@@ -133,6 +134,7 @@
       if (lower.endsWith('.map') || lower.endsWith('.svg')) {
         const res = await importUniversalMap(file, file.name);
         if (res.success) {
+          importError = null;
           await loadAtlases();
           const target = allAtlases.find(a => a.name === res.name) || allAtlases[allAtlases.length - 1];
           if (target) {
@@ -140,9 +142,10 @@
             if (isDm) projectorStore.setActiveMap(target.id);
           }
         } else {
-          alert(`Import warning: ${res.error || 'Failed to parse map'}`);
+          importError = `Import warning: ${res.error || 'Failed to parse map'}`;
         }
       } else {
+        importError = null;
         const imported = await importAzgaarGeoJson(file, file.name.replace(/\.[^/.]+$/, ''));
         allAtlases = [...allAtlases, imported];
         currentAtlas = imported;
@@ -151,7 +154,7 @@
         }
       }
     } catch (err: any) {
-      alert(`Import failed: ${err?.message || 'Invalid map file'}`);
+      importError = `Import failed: ${err?.message || 'Invalid map file'}`;
     } finally {
       isUploading = false;
       input.value = '';
@@ -428,6 +431,12 @@
         🎯 Reset View
       </button>
     </div>
+    {#if importError}
+      <div class="absolute top-16 left-4 z-30 bg-rose-950/95 border border-rose-600/70 rounded-xl px-3.5 py-2 text-xs text-rose-200 shadow-xl flex items-center gap-2.5" role="alert">
+        <span>⚠️ {importError}</span>
+        <button type="button" onclick={() => importError = null} class="text-rose-300 hover:text-white font-bold">✕</button>
+      </div>
+    {/if}
   {/if}
 
   <!-- Transformable Map Surface -->

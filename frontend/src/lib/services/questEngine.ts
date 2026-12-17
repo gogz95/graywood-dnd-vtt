@@ -9,6 +9,8 @@ import type {
   CampaignDateTime
 } from '../types/campaign';
 import { compendiumDb } from '../db/compendiumDb';
+import { characterStore, currencyStore, inventoryStore } from '../../stores/characterStore';
+import { addPartyStashItem, adjustPartyGoldGp } from '../utils/srdBaseline';
 
 export interface QuestStatusChangeEvent {
   nodeId: string;
@@ -16,6 +18,7 @@ export interface QuestStatusChangeEvent {
   newStatus: QuestNodeStatus;
   unlockedNodeIds: string[];
   failedNodeIds: string[];
+  rewardsAwarded?: { gp: number; items: string[] };
 }
 
 // ── Built-in Preset Questlines ──────────────────────────────────────────────
@@ -29,7 +32,7 @@ export const STARTER_CAMPAIGN_QUESTS: Record<string, QuestNode> = {
     status: 'active',
     prerequisites: [],
     rewards: { xp: 150, gp: 25 },
-    location: 'Graywood Sentry Post',
+    location: 'Frontier Sentry Post',
     giver: 'Captain Vaelen'
   },
   'q-forest-investigation': {
@@ -50,7 +53,7 @@ export const STARTER_CAMPAIGN_QUESTS: Record<string, QuestNode> = {
     status: 'locked',
     prerequisites: ['q-forest-investigation'],
     mutuallyExclusiveWith: ['q-path-parley'],
-    rewards: { xp: 500, gp: 120, items: ['Shadowveil Dagger'] },
+    rewards: { xp: 500, gp: 120, items: ['Dagger +1'] },
     location: 'Redoubt Palisade'
   },
   'q-path-parley': {
@@ -66,12 +69,12 @@ export const STARTER_CAMPAIGN_QUESTS: Record<string, QuestNode> = {
   },
   'q-relic-cleansing': {
     id: 'q-relic-cleansing',
-    title: 'The Aleamos Sanctum',
-    description: 'Descend into the sunken crypt and break the temporal seal holding the ancient wyrm.',
+    title: 'The Sunken Sanctum',
+    description: 'Descend into the sunken crypt and break the seal holding the ancient wyrm.',
     category: 'Main',
     status: 'locked',
     prerequisites: ['q-path-infiltrate', 'q-path-parley'], // Can be unlocked by either branch completion
-    rewards: { xp: 1200, gp: 500, items: ['Aleamos Temporal Ring'] },
+    rewards: { xp: 1200, gp: 500, items: ['Ring of Protection'] },
     location: 'Sunken Crypt'
   },
   'q-side-herbs': {
@@ -87,12 +90,16 @@ export const STARTER_CAMPAIGN_QUESTS: Record<string, QuestNode> = {
   }
 };
 
+function cloneStarterQuests(): Record<string, QuestNode> {
+  return structuredClone(STARTER_CAMPAIGN_QUESTS);
+}
+
 export class QuestEngine {
   private nodes: Record<string, QuestNode> = {};
   private readonly STORAGE_KEY = 'vtt_campaign_quest_dag';
 
   constructor(initialNodes?: Record<string, QuestNode>) {
-    this.nodes = initialNodes ? { ...initialNodes } : { ...STARTER_CAMPAIGN_QUESTS };
+    this.nodes = initialNodes ? structuredClone(initialNodes) : cloneStarterQuests();
 
     if (typeof window !== 'undefined') {
       this.loadState();
@@ -228,6 +235,55 @@ export class QuestEngine {
       }
     }
 
+    // 3. Award completion rewards once (idempotent)
+    let rewardsAwarded: { gp: number; items: string[] } | undefined;
+    const rewardState = node as QuestNode & { rewardsAwarded?: boolean };
+    if (newStatus === 'completed' && node.rewards && !rewardState.rewardsAwarded) {
+      const gp = Math.max(0, Number(node.rewards.gp) || 0);
+      const items = Array.isArray(node.rewards.items) ? [...node.rewards.items] : [];
+      if (gp > 0) {
+        adjustPartyGoldGp(gp);
+        const currentChar = characterStore.current as ({ id: string; currency?: Record<string, number> } | null);
+        if (currentChar) {
+          const wallet = currentChar.currency || { cp: 0, sp: 0, gp: 0, pp: 0 };
+          characterStore.update((c: any) =>
+            c ? { ...c, currency: { ...wallet, gp: (wallet.gp || 0) + gp } } : c
+          );
+        }
+        currencyStore.update((curr) => ({
+          ...curr,
+          gp: (curr.gp ?? 0) + gp,
+          updated_at: Date.now(),
+        }));
+      }
+      if (items.length > 0) {
+        const currentChar = characterStore.current;
+        for (const itemName of items) {
+          addPartyStashItem(itemName, 0);
+          if (currentChar) {
+            inventoryStore.update((inv) => [
+              {
+                id: `quest-inv-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                character_id: currentChar.id,
+                name: itemName,
+                quantity: 1,
+                weight_lbs: 1,
+                current_rp: 10,
+                max_rp: 10,
+                is_preserved: true,
+                harvest_timestamp: null,
+                base_value_cp: 0,
+                is_spoiled: false,
+              },
+              ...inv,
+            ]);
+          }
+        }
+      }
+      rewardState.rewardsAwarded = true;
+      rewardsAwarded = { gp, items };
+    }
+
     this.saveState();
 
     const event: QuestStatusChangeEvent = {
@@ -235,13 +291,17 @@ export class QuestEngine {
       previousStatus,
       newStatus,
       unlockedNodeIds,
-      failedNodeIds
+      failedNodeIds,
+      rewardsAwarded
     };
 
     if (typeof window !== 'undefined') {
       let toastMsg = `Quest Updated: "${node.title}" is now ${newStatus.toUpperCase()}`;
       if (unlockedNodeIds.length > 0) {
         toastMsg += ` (Unlocked ${unlockedNodeIds.length} quest(s))`;
+      }
+      if (rewardsAwarded && (rewardsAwarded.gp > 0 || rewardsAwarded.items.length > 0)) {
+        toastMsg += ` · Awarded +${rewardsAwarded.gp} GP`;
       }
       window.dispatchEvent(new CustomEvent('vtt:toast', { detail: { message: toastMsg } }));
     }
@@ -267,7 +327,7 @@ export class QuestEngine {
   }
 
   public resetToPresets(): void {
-    this.nodes = { ...STARTER_CAMPAIGN_QUESTS };
+    this.nodes = cloneStarterQuests();
     this.saveState();
   }
 }

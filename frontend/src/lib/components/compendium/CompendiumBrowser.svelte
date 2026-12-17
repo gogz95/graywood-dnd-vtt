@@ -6,6 +6,7 @@
   import { sessionStore } from '../../../stores/sessionStore';
   import { audioEngine } from '../../audio/AudioEngine';
   import { compendiumStore } from '../../stores/compendiumStore.svelte';
+  import { uiStore } from '../../stores/uiStore.svelte';
   import {
     compendiumDb,
     type CompendiumMonster,
@@ -18,7 +19,16 @@
   type CompendiumTab = 'spells' | 'monsters' | 'items' | 'rules';
 
   // ── State ──────────────────────────────────────────────────────────────────
-  let activeTab = $state<CompendiumTab>('spells');
+  let activeTab = $state<CompendiumTab>(uiStore.compendiumTab);
+
+  $effect(() => {
+    activeTab = uiStore.compendiumTab;
+  });
+
+  function selectTab(tab: CompendiumTab) {
+    activeTab = tab;
+    uiStore.setCompendiumTab(tab);
+  }
   let searchQuery = $state('');
   let debouncedQuery = $state('');
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -454,7 +464,7 @@
     <div class="flex items-center gap-1.5 border-b border-slate-800 pb-2">
       <button
         type="button"
-        onclick={() => (activeTab = 'spells')}
+        onclick={() => selectTab('spells')}
         class="px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 {activeTab === 'spells'
           ? 'bg-cyan-950/70 text-cyan-300 border border-cyan-800/60 shadow-md shadow-cyan-950/30'
           : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'}"
@@ -468,7 +478,7 @@
 
       <button
         type="button"
-        onclick={() => (activeTab = 'monsters')}
+        onclick={() => selectTab('monsters')}
         class="px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 {activeTab === 'monsters'
           ? 'bg-rose-950/70 text-rose-300 border border-rose-800/60 shadow-md shadow-rose-950/30'
           : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'}"
@@ -482,7 +492,7 @@
 
       <button
         type="button"
-        onclick={() => (activeTab = 'items')}
+        onclick={() => selectTab('items')}
         class="px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 {activeTab === 'items'
           ? 'bg-amber-950/70 text-amber-300 border border-amber-800/60 shadow-md shadow-amber-950/30'
           : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'}"
@@ -496,7 +506,7 @@
 
       <button
         type="button"
-        onclick={() => (activeTab = 'rules')}
+        onclick={() => selectTab('rules')}
         class="px-4 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-2 {activeTab === 'rules'
           ? 'bg-indigo-950/70 text-indigo-300 border border-indigo-800/60 shadow-md shadow-indigo-950/30'
           : 'text-slate-400 hover:text-slate-200 hover:bg-slate-800/50'}"

@@ -64,6 +64,7 @@
   let isDragging = $state(false);
   let importedFiles = $state<string[]>([]);
   let autoScannedDirectory: string | null = null;
+  let step2Ref = $state<{ confirmAndProceed: () => Promise<boolean> } | null>(null);
 
   $effect(() => {
     if (step === 3 && selectedDirectory && autoScannedDirectory !== selectedDirectory) {
@@ -248,6 +249,10 @@
   }
 
   async function handleNextStep(): Promise<void> {
+    if (step === 2 && step2Ref) {
+      const ok = await step2Ref.confirmAndProceed();
+      if (!ok) return;
+    }
     await syncInputsToStore();
     if (step < maxSteps) {
       step += 1;
@@ -432,6 +437,7 @@
           </div>
         {:else if step === 2}
           <Step2Scaffolding
+            bind:this={step2Ref}
             bind:selectedDirectory
             onDirectoryConfirmed={(path) => {
               selectedDirectory = path;
@@ -442,7 +448,6 @@
                 if (base) campaignName = base;
               }
               triggerAutoScan(path);
-              step = 3;
             }}
           />
         {:else if step === 3}

@@ -64,7 +64,8 @@ pub fn parse_stream_text_content(stream_bytes: &[u8]) -> String {
         }
 
         // Track Td / TD relative text positioning
-        if i + 3 <= len && (&stream_bytes[i..i + 3] == b" Td" || &stream_bytes[i..i + 3] == b" TD") {
+        if i + 3 <= len && (&stream_bytes[i..i + 3] == b" Td" || &stream_bytes[i..i + 3] == b" TD")
+        {
             let start = i.saturating_sub(32);
             let slice = &stream_bytes[start..i];
             if let Ok(text) = std::str::from_utf8(slice) {
@@ -210,7 +211,10 @@ pub fn extract_pdf_pages_decompressed(pdf_bytes: &[u8]) -> ExtractedPdfDocument 
             }
 
             // Find matching endstream
-            if let Some(pos) = pdf_bytes[stream_start..].windows(9).position(|w| w == b"endstream") {
+            if let Some(pos) = pdf_bytes[stream_start..]
+                .windows(9)
+                .position(|w| w == b"endstream")
+            {
                 let stream_end = stream_start + pos;
                 let stream_raw = &pdf_bytes[stream_start..stream_end];
 
@@ -232,7 +236,9 @@ pub fn extract_pdf_pages_decompressed(pdf_bytes: &[u8]) -> ExtractedPdfDocument 
                     };
 
                     // Only keep streams that contain PDF text operators
-                    if decompressed.windows(2).any(|w| w == b"BT") || decompressed.windows(2).any(|w| w == b"Tj") {
+                    if decompressed.windows(2).any(|w| w == b"BT")
+                        || decompressed.windows(2).any(|w| w == b"Tj")
+                    {
                         page_streams.push(decompressed);
                     }
                 }
@@ -293,7 +299,9 @@ pub fn extract_pdf_pages_decompressed(pdf_bytes: &[u8]) -> ExtractedPdfDocument 
                 let trimmed = line.trim();
                 if !trimmed.is_empty()
                     && trimmed.len() <= 40
-                    && (trimmed.chars().all(|c| c.is_uppercase() || c.is_whitespace() || c.is_ascii_punctuation())
+                    && (trimmed
+                        .chars()
+                        .all(|c| c.is_uppercase() || c.is_whitespace() || c.is_ascii_punctuation())
                         || (trimmed.starts_with('#') || trimmed.ends_with(':')))
                 {
                     headings.push(trimmed.trim_start_matches('#').trim().to_string());
@@ -308,8 +316,5 @@ pub fn extract_pdf_pages_decompressed(pdf_bytes: &[u8]) -> ExtractedPdfDocument 
         }
     }
 
-    ExtractedPdfDocument {
-        total_pages,
-        pages,
-    }
+    ExtractedPdfDocument { total_pages, pages }
 }

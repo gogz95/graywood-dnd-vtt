@@ -7,7 +7,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct IngestLoreChunkPayload {
     pub chunk_index: i32,
     pub content_text: String,
@@ -50,13 +50,39 @@ pub struct LoreSearchResponse {
     pub fallback_used: bool,
 }
 
+pub fn validate_lore_ingest_payload(payload: &IngestLorePayload) -> Result<(), &'static str> {
+    let title = payload.document_title.trim();
+    if title.is_empty() || title.len() > 256 {
+        return Err("document_title must be 1..=256 characters");
+    }
+    if payload.chunks.is_empty() || payload.chunks.len() > 500 {
+        return Err("chunks must contain 1..=500 entries");
+    }
+    for chunk in &payload.chunks {
+        if chunk.content_text.len() > 100_000 {
+            return Err("individual chunk content_text exceeds 100 KB limit");
+        }
+    }
+    Ok(())
+}
+
 /// POST /api/lore/ingest
 pub async fn ingest_lore(
     State(state): State<AppState>,
     Json(payload): Json<IngestLorePayload>,
 ) -> (StatusCode, Json<IngestLoreResponse>) {
-    let conn = state.db.lock().await;
+    if let Err(err) = validate_lore_ingest_payload(&payload) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(IngestLoreResponse {
+                success: false,
+                count: 0,
+                message: format!("Invalid lore ingest payload: {}", err),
+            }),
+        );
+    }
 
+    let conn = state.db.lock().await;
     let doc_id = format!("doc-{}", uuid_or_timestamp());
     let mut inserted_count = 0;
 
@@ -64,20 +90,47 @@ pub async fn ingest_lore(
         let chunk_id = format!("{}-chk-{}", doc_id, chunk.chunk_index);
         let tags = chunk.tags.unwrap_or_default();
 
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT INTO lore_documents (id, document_title, chunk_index, content_text, tags) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![&doc_id, &payload.document_title, chunk.chunk_index, &chunk.content_text, &tags],
-        );
+        ) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(IngestLoreResponse {
+                    success: false,
+                    count: inserted_count,
+                    message: format!("Failed to persist lore_documents row: {}", e),
+                }),
+            );
+        }
 
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT INTO lore_chunks (id, document_title, chunk_index, content_text, tags) VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![&chunk_id, &payload.document_title, chunk.chunk_index, &chunk.content_text, &tags],
-        );
+        ) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(IngestLoreResponse {
+                    success: false,
+                    count: inserted_count,
+                    message: format!("Failed to persist lore_chunks row: {}", e),
+                }),
+            );
+        }
 
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT INTO lore_fts (content_text, document_title) VALUES (?1, ?2)",
             rusqlite::params![&chunk.content_text, &payload.document_title],
-        );
+        ) {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(IngestLoreResponse {
+                    success: false,
+                    count: inserted_count,
+                    message: format!("Failed to persist lore_fts index row: {}", e),
+                }),
+            );
+        }
 
         inserted_count += 1;
     }
@@ -337,4 +390,34 @@ fn uuid_or_timestamp() -> u128 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_validate_lore_ingest_payload_boundaries() {
+        let ok_payload = IngestLorePayload {
+            document_title: "Campaign Session 1".to_string(),
+            chunks: vec![IngestLoreChunkPayload {
+                chunk_index: 0,
+                content_text: "The party met in Phandalin.".to_string(),
+                tags: None,
+            }],
+        };
+        assert!(validate_lore_ingest_payload(&ok_payload).is_ok());
+
+        let empty_title = IngestLorePayload {
+            document_title: "   ".to_string(),
+            chunks: ok_payload.chunks.clone(),
+        };
+        assert!(validate_lore_ingest_payload(&empty_title).is_err());
+
+        let empty_chunks = IngestLorePayload {
+            document_title: "Valid".to_string(),
+            chunks: vec![],
+        };
+        assert!(validate_lore_ingest_payload(&empty_chunks).is_err());
+    }
 }

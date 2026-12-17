@@ -4,6 +4,7 @@
   // plus an integrated 5e Markdown Handout Formatter and Battle Mat ingestion bridge.
 
   import { onMount } from 'svelte';
+  import { escapeHtml, sanitizeRenderedHtml } from '$lib/utils/htmlSanitizer';
 
   type AtlasToolId = 'azgaar' | 'watabou' | 'dungeonscrawl' | 'kanka' | 'handout';
 
@@ -88,6 +89,7 @@
   let iframeKey = $state(0);
   let showConfigModal = $state(false);
   let exportSuccessToast = $state<string | null>(null);
+  let importErrorToast = $state<string | null>(null);
   let isDraggingOverBridge = $state(false);
 
   // Handout Formatter State
@@ -212,9 +214,11 @@
   function processMapFile(file: File) {
     const validExtensions = /\.(png|svg|jpg|jpeg|webp)$/i;
     if (!validExtensions.test(file.name)) {
-      alert('Please drop an image file (PNG, SVG, JPG, or WEBP).');
+      importErrorToast = 'Please drop an image file (PNG, SVG, JPG, or WEBP).';
+      setTimeout(() => { importErrorToast = null; }, 4500);
       return;
     }
+    importErrorToast = null;
 
     const objectUrl = URL.createObjectURL(file);
 
@@ -328,11 +332,9 @@ We shall attempt to decipher the sequence tomorrow morning. If we do not return,
   // Basic 5e Markdown Parser to clean HTML
   function renderMarkdownToHtml(md: string): string {
     if (!md) return '';
-    let html = md
-      // Escape script tags
-      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    const html = escapeHtml(md)
       // Blockquotes (> text)
-      .replace(/^>\s*(.+)$/gm, '<blockquote class="parchment-quote">$1</blockquote>')
+      .replace(/^&gt;\s*(.+)$/gm, '<blockquote class="parchment-quote">$1</blockquote>')
       // Headers
       .replace(/^### (.*$)/gm, '<h3 class="parchment-h3">$1</h3>')
       .replace(/^## (.*$)/gm, '<h2 class="parchment-h2">$1</h2>')
@@ -350,7 +352,7 @@ We shall attempt to decipher the sequence tomorrow morning. If we do not return,
       .replace(/\n{2,}/g, '</p><p class="parchment-p">')
       .replace(/\n/g, '<br/>');
 
-    return `<p class="parchment-p">${html}</p>`;
+    return sanitizeRenderedHtml(`<p class="parchment-p">${html}</p>`);
   }
 </script>
 
@@ -506,7 +508,13 @@ We shall attempt to decipher the sequence tomorrow morning. If we do not return,
     </div>
   </div>
 
-  <!-- Ingestion Success Banner -->
+  <!-- Ingestion Success / Error Banners -->
+  {#if importErrorToast}
+    <div class="bg-rose-900/90 border-b border-rose-600/60 px-4 py-1.5 text-xs text-rose-200 flex items-center justify-between shrink-0" role="alert">
+      <span class="font-medium">⚠️ {importErrorToast}</span>
+      <button type="button" onclick={() => importErrorToast = null} class="text-rose-300 hover:text-rose-100">✕</button>
+    </div>
+  {/if}
   {#if exportSuccessToast}
     <div class="bg-emerald-900/90 border-b border-emerald-600/60 px-4 py-1.5 text-xs text-emerald-200 flex items-center justify-between shrink-0 animate-pulse">
       <span class="font-medium">✅ {exportSuccessToast}</span>

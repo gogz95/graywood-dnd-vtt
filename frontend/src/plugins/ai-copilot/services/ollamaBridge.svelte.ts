@@ -2,17 +2,44 @@
 // Local Ollama AI Copilot & Rules Archivist Bridge with Svelte 5 Runes
 
 import type { PluginContext } from '$lib/types/plugin';
+import {
+  DEFAULT_LLM_ENDPOINT,
+  sanitizeCopilotPrompt,
+  validateLlmEndpointUrl,
+} from '$lib/utils/llmGuardrails';
 
 export interface ChatMessage {
   role: 'user' | 'assistant' | 'system';
   content: string;
 }
 
+const ENDPOINT_STORAGE_KEY = 'vtt_llm_endpoint';
+
+function loadInitialEndpoint(): string {
+  if (typeof localStorage === 'undefined') return DEFAULT_LLM_ENDPOINT;
+  const stored = localStorage.getItem(ENDPOINT_STORAGE_KEY);
+  const check = validateLlmEndpointUrl(stored || '');
+  return check.ok ? check.url : DEFAULT_LLM_ENDPOINT;
+}
+
 export class OllamaBridge {
   selectedModel = $state('llama3.1:8b');
+  endpointUrl = $state(loadInitialEndpoint());
   isGenerating = $state(false);
   recentCombatLog = $state<string[]>([]);
   chatHistory = $state<ChatMessage[]>([]);
+
+  setEndpointUrl(rawUrl: string): { ok: boolean; error?: string } {
+    const result = validateLlmEndpointUrl(rawUrl);
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+    this.endpointUrl = result.url;
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ENDPOINT_STORAGE_KEY, result.url);
+    }
+    return { ok: true };
+  }
 
   addCombatLog(entry: string): void {
     this.recentCombatLog.push(entry);
@@ -49,33 +76,47 @@ export class OllamaBridge {
     mode: 'copilot' | 'archivist',
     context: PluginContext
   ): Promise<string> {
+    const promptCheck = sanitizeCopilotPrompt(prompt);
+    if (!promptCheck.ok) {
+      const blockedMsg = `[Guardrail Blocked] ${promptCheck.error}`;
+      this.chatHistory.push({ role: 'assistant', content: blockedMsg });
+      return blockedMsg;
+    }
+
+    const endpointCheck = validateLlmEndpointUrl(this.endpointUrl);
+    if (!endpointCheck.ok) {
+      const blockedMsg = `[Guardrail Blocked] ${endpointCheck.error}`;
+      this.chatHistory.push({ role: 'assistant', content: blockedMsg });
+      return blockedMsg;
+    }
+
     this.isGenerating = true;
 
-    // Process slash commands
-    let userContent = prompt.trim();
+    // Process allowlisted slash commands
+    let userContent = promptCheck.text;
     let systemPrefix = '';
 
-    if (userContent.startsWith('/npc')) {
-      userContent = userContent.replace(/^\/npc\s*/, '');
+    if (promptCheck.command === '/npc') {
+      userContent = userContent.replace(/^\/npc\s*/i, '');
       systemPrefix =
         'Task: Generate a memorable D&D 5e NPC including Name, Race/Class, Distinct Physical Quirk, Personality Trait, Secret Motivation, and quick stat block reference.';
-    } else if (userContent.startsWith('/scene')) {
-      userContent = userContent.replace(/^\/scene\s*/, '');
+    } else if (promptCheck.command === '/scene') {
+      userContent = userContent.replace(/^\/scene\s*/i, '');
       systemPrefix =
         'Task: Describe a vivid battlemat scene setting with sensory lighting, cover obstacles, dynamic terrain hazards, and atmosphere.';
-    } else if (userContent.startsWith('/trap')) {
-      userContent = userContent.replace(/^\/trap\s*/, '');
+    } else if (promptCheck.command === '/trap') {
+      userContent = userContent.replace(/^\/trap\s*/i, '');
       systemPrefix =
         'Task: Design a dangerous 5e hazard or trap including Detection DC, Trigger mechanism, Saving Throw/Damage, and Countermeasures/Disarm DC.';
-    } else if (userContent.startsWith('/rule')) {
-      userContent = userContent.replace(/^\/rule\s*/, '');
+    } else if (promptCheck.command === '/rule') {
+      userContent = userContent.replace(/^\/rule\s*/i, '');
       systemPrefix =
         'Task: Deliver an authoritative 5e SRD rules adjudication detailing exact mechanics, action economy, and conditions.';
     }
 
     const effectivePrompt = systemPrefix ? `${systemPrefix}\n\nQuery: ${userContent}` : userContent;
 
-    this.chatHistory.push({ role: 'user', content: prompt });
+    this.chatHistory.push({ role: 'user', content: promptCheck.text });
 
     const systemPrompt = this.buildTacticalSystemPrompt(context, mode);
 
@@ -83,13 +124,14 @@ export class OllamaBridge {
       { role: 'system', content: systemPrompt },
       ...this.chatHistory.slice(-6).map((msg) => ({
         role: msg.role,
-        content: msg.role === 'user' && msg.content === prompt ? effectivePrompt : msg.content
+        content: msg.role === 'user' && msg.content === promptCheck.text ? effectivePrompt : msg.content
       }))
     ];
 
     try {
-      const response = await fetch('/api/proxy/llm', {
+      const response = await fetch(endpointCheck.url, {
         method: 'POST',
+        signal: AbortSignal.timeout(20_000),
         headers: {
           'Content-Type': 'application/json'
         },
@@ -118,7 +160,7 @@ export class OllamaBridge {
 
       return assistantMessage;
     } catch (err) {
-      const fallbackMsg = `[Copilot Offline] Failed to reach /api/proxy/llm: ${err instanceof Error ? err.message : String(err)}`;
+      const fallbackMsg = `[Copilot Offline] Failed to reach ${endpointCheck.url}: ${err instanceof Error ? err.message : String(err)}`;
       this.chatHistory.push({
         role: 'assistant',
         content: fallbackMsg
@@ -131,6 +173,7 @@ export class OllamaBridge {
 }
 
 export const ollamaBridge = new OllamaBridge();
+export { validateLlmEndpointUrl };
 
 export function buildTacticalSystemPrompt(context: PluginContext): string {
   return ollamaBridge.buildTacticalSystemPrompt(context, 'copilot');

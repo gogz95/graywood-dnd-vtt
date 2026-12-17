@@ -109,6 +109,7 @@
             <button
               type="button"
               onclick={() => onSelectChild?.(child, group)}
+              aria-current={isChildActive ? 'page' : undefined}
               class="w-full text-left px-2.5 py-1.5 rounded-lg text-xs font-medium transition-all flex items-center justify-between group
                 {isChildActive
                   ? 'bg-indigo-600 text-white font-semibold shadow-sm shadow-indigo-600/30'

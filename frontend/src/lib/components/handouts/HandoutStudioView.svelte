@@ -35,7 +35,7 @@ The High Justiciar of the Provincial Marches hereby declares a public condemnati
 
 Accused of high piracy along the coastal trade reaches, arson of municipal drydocks, and the unlawful seizure of royal salt convoys.
 
-[!REWARD: 750 GOLD SOVEREIGNS]
+[!REWARD: 750 GP]
 
 ### Identifying Marks & Attributes
 - Stands six cubits high, wearing blackened sea-drake scales.
@@ -45,7 +45,7 @@ Accused of high piracy along the coastal trade reaches, arson of municipal drydo
 > Any citizen harboring, provisioning, or concealing said outlaw shall face immediate seizure of goods and trial for treason.
 
 Given under the authority of the High Citadel.`,
-      dmNotes: 'Bloodhook is currently hiding in the sea caves near Sunken Reef. He carries a potion of water breathing and 120 GP in foreign sun disks.',
+      dmNotes: 'Bloodhook is currently hiding in the sea caves near Sunken Reef. He carries a potion of water breathing and 120 GP in gold pieces.',
     },
     proclamation: {
       title: 'IMPERIAL DECREE OF CURFEW',
@@ -73,7 +73,7 @@ Notice is hereby promulgated that following the recent anomalous disturbances ne
       sealText: '',
       contentMarkdown: `The air in these lower fissures smells of sulfur and crushed mandrake.
 
-We reached the subterranean canal three hours after midday. The stone carvings here predate the First Marquisate—geometric runes that seem to subtly shift when viewed in torchlight.
+We reached the subterranean canal three hours after midday. The stone carvings here predate the Old Kingdom—geometric runes that seem to subtly shift when viewed in torchlight.
 
 Vance found the skeleton of a surveyor wedged beneath a fallen lintel. In his belt pouch was a brass cylinder containing this map fragment:
 
@@ -131,6 +131,7 @@ In the event of ambuscades by highwaymen, goblins, or wandering monstrosities, t
   // Broadcast feedback
   let broadcastStatus = $state<{ type: 'success' | 'info'; text: string } | null>(null);
   let isCurrentlyBroadcast = $state<boolean>(false);
+  let confirmDeleteHandout = $state(false);
 
   const activeHandout = $derived<HandoutDocument>({
     id: activeHandoutId || 'draft-handout',
@@ -248,14 +249,20 @@ In the event of ambuscades by highwaymen, goblins, or wandering monstrosities, t
 
   function handleDeleteCurrent() {
     if (!activeHandoutId) return;
-    if (confirm(`Delete handout "${docTitle}"?`)) {
-      savedHandouts = savedHandouts.filter(h => h.id !== activeHandoutId);
-      saveHandoutsToStorage();
-      if (savedHandouts.length > 0) {
-        loadHandout(savedHandouts[0]);
-      } else {
-        handleCreateNew();
-      }
+    if (!confirmDeleteHandout) {
+      confirmDeleteHandout = true;
+      setTimeout(() => {
+        confirmDeleteHandout = false;
+      }, 4000);
+      return;
+    }
+    confirmDeleteHandout = false;
+    savedHandouts = savedHandouts.filter(h => h.id !== activeHandoutId);
+    saveHandoutsToStorage();
+    if (savedHandouts.length > 0) {
+      loadHandout(savedHandouts[0]);
+    } else {
+      handleCreateNew();
     }
   }
 
@@ -461,10 +468,10 @@ In the event of ambuscades by highwaymen, goblins, or wandering monstrosities, t
             </select>
             <button
               onclick={handleDeleteCurrent}
-              class="p-2 text-slate-500 hover:text-rose-400 text-xs rounded-lg hover:bg-slate-800 transition-colors"
+              class="p-2 text-xs rounded-lg transition-colors {confirmDeleteHandout ? 'bg-rose-800 text-white font-bold px-2.5' : 'text-slate-500 hover:text-rose-400 hover:bg-slate-800'}"
               title="Delete Document"
             >
-              🗑️
+              {confirmDeleteHandout ? 'Confirm?' : '🗑️'}
             </button>
           </div>
         </div>

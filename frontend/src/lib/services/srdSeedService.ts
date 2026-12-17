@@ -40,8 +40,9 @@ export async function seedSrdCompendiumIfEmpty(force = false): Promise<SrdSeedRe
     const currentRules = compendiumDb.rules ? await compendiumDb.rules.count() : 0;
 
     const isEmpty = currentMonsters === 0 && currentSpells === 0 && currentItems === 0;
+    const needsBaselineUpgrade = currentMonsters < 25 || currentSpells < 25 || currentItems < 25;
 
-    if (!force && !isEmpty) {
+    if (!force && !isEmpty && !needsBaselineUpgrade) {
       return {
         seeded: false,
         monstersCount: currentMonsters,
@@ -52,17 +53,17 @@ export async function seedSrdCompendiumIfEmpty(force = false): Promise<SrdSeedRe
       };
     }
 
-    // Populate missing tables transactionally
+    // Populate missing or skeleton tables transactionally without overwriting USER_IMPORT records
     const { default: srdSeedData } = await import('../data/srdCompendiumSeed.json');
 
     await compendiumDb.transaction(
       'rw',
       [compendiumDb.monsters, compendiumDb.spells, compendiumDb.items, compendiumDb.rules, compendiumDb.campaignFlags],
       async () => {
-        if (currentMonsters === 0 || force) {
+        if (currentMonsters < 25 || force) {
           await compendiumDb.monsters.bulkPut(srdSeedData.monsters as unknown as CompendiumMonster[]);
         }
-        if (currentSpells === 0 || force) {
+        if (currentSpells < 25 || force) {
           const normalizedSpells: CompendiumSpell[] = (srdSeedData.spells as any[]).map((s) => ({
             ...s,
             casting_time: s.casting_time || s.castingTime,
@@ -71,7 +72,7 @@ export async function seedSrdCompendiumIfEmpty(force = false): Promise<SrdSeedRe
           }));
           await compendiumDb.spells.bulkPut(normalizedSpells);
         }
-        if (currentItems === 0 || force) {
+        if (currentItems < 25 || force) {
           await compendiumDb.items.bulkPut(srdSeedData.items as unknown as CompendiumItem[]);
         }
         if (currentRules === 0 || force) {
@@ -252,9 +253,19 @@ function toSpeed(v: unknown): string {
   return String(v);
 }
 
+function parseNumericCr(v: unknown): number {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const s = String(v ?? '').trim();
+  if (s === '1/8') return 0.125;
+  if (s === '1/4') return 0.25;
+  if (s === '1/2') return 0.5;
+  const parsed = parseFloat(s);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 interface SrdFeature {
   name: string;
-  desc: string;
+  description: string;
   attack_bonus?: number;
   damage_dice?: string;
 }
@@ -265,7 +276,7 @@ function toFeatures(v: unknown): SrdFeature[] {
     .filter((f) => f && typeof f === 'object')
     .map((f) => {
       const o = f as Record<string, unknown>;
-      const out: SrdFeature = { name: toText(o.name), desc: toText(o.desc ?? o.description) };
+      const out: SrdFeature = { name: toText(o.name), description: toText(o.description ?? o.desc) };
       if (o.attack_bonus != null) out.attack_bonus = toNum(o.attack_bonus);
       if (typeof o.damage_dice === 'string') out.damage_dice = o.damage_dice;
       return out;
@@ -283,8 +294,8 @@ function normalizeSrdMonster(raw: Record<string, unknown>) {
     alignment: toText(raw.alignment) || 'unaligned',
     ac: toNum(raw.armor_class ?? raw.ac, 10),
     hp: toNum(raw.hit_points ?? raw.hp, 1),
-    hitDice: toText(raw.hit_dice),
-    cr: toCr(raw.challenge_rating ?? raw.cr),
+    hitDice: toText(raw.hitDice ?? raw.hit_dice) || undefined,
+    cr: parseNumericCr(raw.challenge_rating ?? raw.cr),
     speed: toSpeed(raw.speed),
     str: toNum(raw.strength ?? raw.str, 10),
     dex: toNum(raw.dexterity ?? raw.dex, 10),
@@ -292,12 +303,13 @@ function normalizeSrdMonster(raw: Record<string, unknown>) {
     int: toNum(raw.intelligence ?? raw.int, 10),
     wis: toNum(raw.wisdom ?? raw.wis, 10),
     cha: toNum(raw.charisma ?? raw.cha, 10),
-    senses: toText(raw.senses),
-    languages: toText(raw.languages),
+    senses: toText(raw.senses) || undefined,
+    languages: toText(raw.languages) || undefined,
     actions: toFeatures(raw.actions),
     traits: toFeatures(raw.special_abilities ?? raw.traits),
-    legendaryActions: toFeatures(raw.legendary_actions),
+    legendaryActions: toFeatures(raw.legendary_actions ?? raw.legendaryActions),
     sourceBook: 'SRD 5.1',
+    packageId: 'srd-5.1-core',
     origin: 'SRD-5.1',
   };
 }
@@ -328,11 +340,17 @@ function normalizeSrdSpell(raw: Record<string, unknown>) {
   const description = [toText(raw.desc ?? raw.description), higher ? `At Higher Levels. ${higher}` : '']
     .filter(Boolean)
     .join('\n\n');
+  const parentClass = Array.isArray(raw.parentClass)
+    ? raw.parentClass.map((c) => toText(c)).filter(Boolean)
+    : Array.isArray(raw.classes)
+      ? raw.classes.map((c) => toText(c)).filter(Boolean)
+      : undefined;
   return {
     id: `srd-${slugify(name)}`,
     name,
     level: toSpellLevel(raw),
     school: toText(raw.school) || 'Evocation',
+    parentClass,
     castingTime,
     casting_time: castingTime,
     range: toText(raw.range),
@@ -342,6 +360,7 @@ function normalizeSrdSpell(raw: Record<string, unknown>) {
     concentration: isYes(raw.concentration) || duration.toLowerCase().includes('concentration'),
     ritual: isYes(raw.ritual),
     sourceBook: 'SRD 5.1',
+    packageId: 'srd-5.1-core',
     origin: 'SRD-5.1',
   };
 }
@@ -350,13 +369,29 @@ function normalizeSrdItem(raw: Record<string, unknown>) {
   const name = toText(raw.name);
   const type =
     toText(raw.type ?? raw.equipment_category ?? raw.gear_category ?? raw.category) || 'Adventuring Gear';
+  const weightVal = typeof raw.weight === 'number' && Number.isFinite(raw.weight) ? raw.weight : undefined;
+  const costVal = typeof raw.cost === 'string'
+    ? raw.cost
+    : raw.cost && typeof raw.cost === 'object'
+      ? `${(raw.cost as Record<string, unknown>).quantity ?? ''} ${(raw.cost as Record<string, unknown>).unit ?? ''}`.trim()
+      : undefined;
+  const properties = Array.isArray(raw.properties)
+    ? raw.properties.map((p) => toText(p)).filter(Boolean)
+    : undefined;
   return {
     id: `srd-${slugify(name)}`,
     name,
     type,
     rarity: toText(raw.rarity) || 'Common',
+    attunement: typeof raw.attunement === 'boolean' || typeof raw.attunement === 'string' ? raw.attunement : undefined,
+    damage: raw.damage ? toText(raw.damage) : undefined,
+    armorClass: typeof raw.armorClass === 'number' ? raw.armorClass : undefined,
+    properties,
+    cost: costVal || undefined,
+    weight: weightVal,
     description: toText(raw.desc ?? raw.description),
     sourceBook: 'SRD 5.1',
+    packageId: 'srd-5.1-core',
     origin: 'SRD-5.1',
   };
 }
@@ -490,4 +525,109 @@ export async function hydrateSrdCompendium(force = false): Promise<{ monsters: n
       activeHydration = null;
     });
   return activeHydration;
+}
+
+/**
+ * Parses GFM Markdown tables (matching `downfallx/dnd-5e-srd-markdown` layout)
+ * into structured `CompendiumRule` entries and equipment `CompendiumItem` records.
+ */
+export function parseSrdMarkdownTables(
+  markdown: string,
+  sourceBook = 'SRD 5.2 Markdown'
+): { rules: CompendiumRule[]; items: CompendiumItem[] } {
+  const rules: CompendiumRule[] = [];
+  const items: CompendiumItem[] = [];
+  if (!markdown || !markdown.includes('|')) return { rules, items };
+
+  const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+  let activeHeading = 'SRD Reference Table';
+  let tableIndex = 0;
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i].trim();
+    const headingMatch = line.match(/^#{1,6}\s+(.+)$/);
+    if (headingMatch) {
+      activeHeading = headingMatch[1].replace(/[*_`]+/g, '').trim();
+      i++;
+      continue;
+    }
+
+    if (line.startsWith('|') && line.endsWith('|') && i + 1 < lines.length) {
+      const sep = lines[i + 1].trim();
+      if (/^\|[\s:|-]+\|$/.test(sep)) {
+        const parseRow = (row: string) =>
+          row
+            .slice(1, -1)
+            .split('|')
+            .map((cell) => cell.trim());
+
+        const headers = parseRow(line);
+        const rows: string[][] = [];
+        let j = i + 2;
+        while (j < lines.length && lines[j].trim().startsWith('|') && lines[j].trim().endsWith('|')) {
+          rows.push(parseRow(lines[j].trim()));
+          j++;
+        }
+
+        if (rows.length > 0 && headers.length >= 2) {
+          tableIndex++;
+          const ruleSlug = slugify(activeHeading) || `srd-table-${tableIndex}`;
+          rules.push({
+            id: `srd-md-rule-${ruleSlug}-${tableIndex}`,
+            title: activeHeading,
+            category: 'SRD Table',
+            slug: ruleSlug,
+            content: [line, sep, ...rows.map((r) => `| ${r.join(' | ')} |`)].join('\n'),
+            tags: ['srd', 'markdown-table'],
+            sourceBook,
+            packageId: 'srd-markdown',
+            origin: 'SRD-5.1',
+          });
+
+          const lowerHeaders = headers.map((h) => h.toLowerCase());
+          const nameCol = lowerHeaders.findIndex((h) => h === 'name' || h === 'item' || h === 'weapon' || h === 'armor');
+          const costCol = lowerHeaders.findIndex((h) => h === 'cost' || h === 'price');
+          const damageCol = lowerHeaders.findIndex((h) => h === 'damage');
+          const acCol = lowerHeaders.findIndex((h) => h === 'ac' || h === 'armor class');
+          const weightCol = lowerHeaders.findIndex((h) => h === 'weight');
+          const propsCol = lowerHeaders.findIndex((h) => h === 'properties');
+
+          if (nameCol >= 0 && (costCol >= 0 || damageCol >= 0 || acCol >= 0)) {
+            for (const row of rows) {
+              const name = (row[nameCol] || '').replace(/[*_`]+/g, '').trim();
+              if (!name || name === '—') continue;
+              const itemType = damageCol >= 0 ? 'Weapon' : acCol >= 0 ? 'Armor' : 'Adventuring Gear';
+              const weightNum = weightCol >= 0 ? parseFloat(row[weightCol] || '') : NaN;
+              const acNum = acCol >= 0 ? parseInt(row[acCol] || '', 10) : NaN;
+              const propsRaw = propsCol >= 0 ? row[propsCol] : '';
+              items.push({
+                id: `srd-md-${slugify(name)}`,
+                name,
+                type: itemType,
+                rarity: 'Common',
+                cost: costCol >= 0 ? row[costCol] || undefined : undefined,
+                damage: damageCol >= 0 ? row[damageCol] || undefined : undefined,
+                armorClass: Number.isFinite(acNum) ? acNum : undefined,
+                weight: Number.isFinite(weightNum) ? weightNum : undefined,
+                properties:
+                  propsRaw && propsRaw !== '—'
+                    ? propsRaw.split(',').map((p) => p.trim()).filter(Boolean)
+                    : undefined,
+                description: `${activeHeading}: ${headers.map((h, idx) => `${h}: ${row[idx] ?? ''}`).join(' · ')}`,
+                sourceBook,
+                packageId: 'srd-markdown',
+                origin: 'SRD-5.1',
+              });
+            }
+          }
+        }
+        i = j;
+        continue;
+      }
+    }
+    i++;
+  }
+
+  return { rules, items };
 }

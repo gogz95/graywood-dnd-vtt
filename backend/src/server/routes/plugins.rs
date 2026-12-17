@@ -173,12 +173,16 @@ pub async fn sideload_plugin_route(
         }
     }
 
-    let bytes = zip_data
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, "No .zip file provided".to_string()))?;
+    let bytes =
+        zip_data.ok_or_else(|| (StatusCode::BAD_REQUEST, "No .zip file provided".to_string()))?;
 
     let cursor = Cursor::new(bytes);
-    let mut archive = ZipArchive::new(cursor)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid zip archive: {}", e)))?;
+    let mut archive = ZipArchive::new(cursor).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid zip archive: {}", e),
+        )
+    })?;
 
     let mut has_plugin_json = false;
     let mut has_index_js = false;
@@ -208,8 +212,12 @@ pub async fn sideload_plugin_route(
         let normalized = raw_name.trim_start_matches("./");
         if normalized == "plugin.json" {
             has_plugin_json = true;
-            file.read_to_string(&mut manifest_content)
-                .map_err(|e| (StatusCode::BAD_REQUEST, format!("Failed reading plugin.json: {}", e)))?;
+            file.read_to_string(&mut manifest_content).map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    format!("Failed reading plugin.json: {}", e),
+                )
+            })?;
         } else if normalized == "index.js" || normalized.ends_with("/index.js") {
             has_index_js = true;
         }
@@ -228,8 +236,12 @@ pub async fn sideload_plugin_route(
         ));
     }
 
-    let manifest: PluginManifest = serde_json::from_str(&manifest_content)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("Invalid plugin.json schema: {}", e)))?;
+    let manifest: PluginManifest = serde_json::from_str(&manifest_content).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid plugin.json schema: {}", e),
+        )
+    })?;
 
     if manifest.id.trim().is_empty() {
         return Err((
@@ -248,9 +260,12 @@ pub async fn sideload_plugin_route(
     })?;
 
     for i in 0..archive.len() {
-        let mut file = archive
-            .by_index(i)
-            .map_err(|e| (StatusCode::BAD_REQUEST, format!("Error reading zip entry: {}", e)))?;
+        let mut file = archive.by_index(i).map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("Error reading zip entry: {}", e),
+            )
+        })?;
 
         if let Some(enclosed) = file.enclosed_name() {
             let outpath = target_dir.join(enclosed);

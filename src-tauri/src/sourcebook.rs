@@ -200,7 +200,10 @@ pub fn crawl_sourcebooks_directory(
             let cover_filename = format!("{}_cover.webp", id);
             let cover_path = cache_thumbnails_dir.join(&cover_filename);
             let cover_url = if generate_cover_thumbnail(&cover_path, &title).is_ok() {
-                Some(format!("graywood-asset://localhost/.graywood/cache/thumbnails/{}", cover_filename))
+                Some(format!(
+                    "graywood-asset://localhost/.graywood/cache/thumbnails/{}",
+                    cover_filename
+                ))
             } else {
                 None
             };
@@ -296,7 +299,9 @@ pub fn get_provenance_snippet_from_db(
         .prepare("SELECT raw_text FROM sourcebook_pages WHERE sourcebook_id = ?1 AND page_number = ?2 LIMIT 1")
         .map_err(|e| e.to_string())?;
 
-    let mut rows = stmt.query(params![sourcebook_id, page_num]).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![sourcebook_id, page_num])
+        .map_err(|e| e.to_string())?;
     if let Some(row) = rows.next().map_err(|e| e.to_string())? {
         raw_text = row.get(0).unwrap_or_default();
     }
@@ -307,7 +312,7 @@ pub fn get_provenance_snippet_from_db(
     if let Some(pos) = text_lower.find(&search_lower) {
         let start = pos.saturating_sub(120);
         let end = (pos + term.len() + 120).min(raw_text.len());
-        let snippet = format!("...{}...", &raw_text[start..end].trim());
+        let snippet = format!("...{}...", raw_text[start..end].trim());
 
         Ok(ProvenanceSnippet {
             sourcebook_id: sourcebook_id.to_string(),
@@ -319,7 +324,7 @@ pub fn get_provenance_snippet_from_db(
         })
     } else {
         let snippet = if raw_text.len() > 300 {
-            format!("{}...", &raw_text[..300].trim())
+            format!("{}...", raw_text[..300].trim())
         } else {
             raw_text
         };

@@ -2,7 +2,18 @@
 <!-- Campaign Directory Verification & Auto-Scaffolding – Step 2 of Setup Wizard -->
 
 <script lang="ts">
+  import { onMount } from "svelte";
   import { campaignDirectoryStore } from "$lib/stores/campaignDirectoryStore.svelte";
+  import {
+    REQUIRED_CAMPAIGN_SUBDIRS,
+    loadPersistedScaffold,
+    seedSrdBaselineIfRequested,
+    verifyAndScaffoldCampaignPath,
+    type DirectoryHandleLike,
+    type ScaffoldReport,
+    type SubdirStatus,
+    type SrdSeedSummary,
+  } from "$lib/services/campaignScaffolding";
 
   // ── Props ────────────────────────────────────────────────────────────────
   let {
@@ -13,88 +24,88 @@
     onDirectoryConfirmed?: (path: string) => void;
   } = $props();
 
-  // ── Types ────────────────────────────────────────────────────────────────
-  interface SubdirStatus {
-    path: string;
-    existed: boolean;
-    created: boolean;
-  }
-
-  interface TriagedFile {
-    filename: string;
-    destination: string;
-  }
-
-  interface ScaffoldReport {
-    root_path: string;
-    subdirs: SubdirStatus[];
-    triaged: TriagedFile[];
-    triage_errors: string[];
-  }
-
   // ── State ────────────────────────────────────────────────────────────────
   let isSelectingFolder = $state(false);
   let isVerifying = $state(false);
   let report = $state<ScaffoldReport | null>(null);
+  let srdSummary = $state<SrdSeedSummary | null>(null);
   let verifyError = $state<string | null>(null);
   let manualPath = $state("");
   let seedSrd = $state(true); // SRD 5.1 baseline seeding toggle
+  let selectedHandle = $state<DirectoryHandleLike | null>(null);
+
+  onMount(() => {
+    const persisted = loadPersistedScaffold();
+    seedSrd = persisted.seedSrd;
+    if (persisted.report) {
+      report = persisted.report;
+    }
+    if (persisted.rootPath && !manualPath) {
+      manualPath = persisted.rootPath;
+      if (!selectedDirectory) {
+        selectedDirectory = persisted.rootPath;
+      }
+    }
+  });
 
   $effect(() => {
     if (selectedDirectory && !manualPath) manualPath = selectedDirectory;
   });
 
   // ── Core logic ───────────────────────────────────────────────────────────
-  async function runVerify(path: string | undefined | null): Promise<void> {
-    const cleanPath = path?.trim();
-    if (!cleanPath) return;
+  async function runVerify(
+    path: string | undefined | null,
+    dirHandle?: DirectoryHandleLike | null
+  ): Promise<boolean> {
+    const cleanPath = path?.trim() ?? "";
     isVerifying = true;
     verifyError = null;
-    report = null;
+    srdSummary = null;
 
     try {
-      const res = await fetch("/api/campaign/directory/verify-scaffold", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          root_path: cleanPath,
-          seed_srd: seedSrd,
-        }),
+      const handleToUse =
+        dirHandle ??
+        (selectedHandle && cleanPath === selectedHandle.name
+          ? selectedHandle
+          : null);
+      const res = await verifyAndScaffoldCampaignPath(cleanPath, {
+        seedSrd,
+        dirHandle: handleToUse,
       });
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        throw new Error((body as any).error ?? `HTTP ${res.status}`);
-      }
-
-      let reportData: ScaffoldReport | null = null;
-      try {
-        const text = await res.text();
-        reportData = text ? JSON.parse(text) : null;
-      } catch {
-        // ignore
-      }
-
-      report = reportData ?? {
-        root_path: cleanPath,
-        subdirs: REQUIRED_SUBDIRS.map((p) => ({
-          path: p,
-          existed: true,
-          created: false,
-        })),
-        triaged: [],
-        triage_errors: [],
-      };
-      if (seedSrd) {
-        import("$lib/services/srdSeedService").then((m) => m.seedSrdCompendiumIfEmpty().catch(() => {}));
-      }
-      selectedDirectory = cleanPath;
-      onDirectoryConfirmed?.(cleanPath);
+      report = res.report;
+      srdSummary = res.srd;
+      manualPath = res.report.root_path;
+      selectedDirectory = res.report.root_path;
+      onDirectoryConfirmed?.(res.report.root_path);
+      return true;
     } catch (err: any) {
-      verifyError = err?.message ?? "Unknown error";
+      report = null;
+      verifyError = err?.message ?? "Failed to verify campaign directory";
+      return false;
     } finally {
       isVerifying = false;
     }
+  }
+
+  export async function confirmAndProceed(): Promise<boolean> {
+    const cleanPath = manualPath.trim();
+    if (verifyError && cleanPath) {
+      return await runVerify(cleanPath);
+    }
+    if (cleanPath && (!report || report.root_path !== cleanPath)) {
+      return await runVerify(cleanPath);
+    }
+    if (seedSrd && (!srdSummary || !report)) {
+      try {
+        srdSummary = await seedSrdBaselineIfRequested(true);
+      } catch (err: any) {
+        verifyError = err?.message ?? "Failed to seed 5e SRD 5.1 baseline";
+        return false;
+      }
+    } else if (!seedSrd) {
+      await seedSrdBaselineIfRequested(false);
+    }
+    return true;
   }
 
   async function handleBrowse(): Promise<void> {
@@ -102,6 +113,7 @@
     verifyError = null;
     try {
       let resolvedPath: string | null = null;
+      let resolvedHandle: DirectoryHandleLike | null = null;
       const win = typeof window !== 'undefined' ? (window as any) : {};
 
       // 1. Try Tauri v2 plugin-dialog
@@ -111,7 +123,7 @@
           const mod = '@tauri-apps/plugin-dialog';
           dialog = await import(/* @vite-ignore */ mod);
         } catch {
-          // ignore
+          // Not running inside Tauri shell
         }
       }
 
@@ -138,7 +150,7 @@
         }
       }
 
-      // 3. Fallback to unified campaignDirectoryStore picker
+      // 3. Try desktop backend picker (only resolves when Axum backend is online)
       if (!resolvedPath) {
         const info: any = await campaignDirectoryStore.selectDirectory();
         if (info) {
@@ -149,13 +161,35 @@
         }
       }
 
+      // 4. Browser File System Access API fallback (Chromium/Edge)
+      if (!resolvedPath && typeof win.showDirectoryPicker === 'function') {
+        try {
+          const dirHandle = (await win.showDirectoryPicker({
+            mode: 'readwrite',
+          })) as DirectoryHandleLike;
+          if (dirHandle?.name) {
+            resolvedHandle = dirHandle;
+            resolvedPath = dirHandle.name;
+            selectedHandle = dirHandle;
+          }
+        } catch (pickerErr: any) {
+          if (pickerErr?.name === 'AbortError') {
+            return;
+          }
+          throw pickerErr;
+        }
+      }
+
       if (resolvedPath && typeof resolvedPath === 'string' && resolvedPath.trim()) {
         const clean = resolvedPath.trim();
         manualPath = clean;
         selectedDirectory = clean;
-        await runVerify(clean);
+        await runVerify(clean, resolvedHandle);
       } else if (campaignDirectoryStore.errorMessage) {
         verifyError = campaignDirectoryStore.errorMessage;
+      } else {
+        verifyError =
+          'Folder picker unavailable in this browser without the desktop backend. Enter or paste a campaign directory path above and click Verify & Scaffold.';
       }
     } catch (err: any) {
       console.error('[FolderPicker]', err);
@@ -178,20 +212,10 @@
     return "text-rose-400";
   }
 
-  const REQUIRED_SUBDIRS = [
-    "Ingest/Source material",
-    "Ingest/Image",
-    "Ingest/Audio",
-    "Ingest/Video",
-    "maps",
-    "tokens",
-    "audio",
-  ];
-
   let displaySubdirs = $derived<SubdirStatus[]>(
     report
       ? report.subdirs
-      : REQUIRED_SUBDIRS.map((p) => ({
+      : REQUIRED_CAMPAIGN_SUBDIRS.map((p) => ({
           path: p,
           existed: false,
           created: false,
@@ -262,8 +286,8 @@
       </label>
     </div>
 
-    <!-- Manual apply button (shown only before first verify) -->
-    {#if manualPath && !report && !isVerifying}
+    <!-- Manual apply button (shown before first verify or when edited) -->
+    {#if manualPath.trim() && (!report || report.root_path !== manualPath.trim()) && !isVerifying}
       <button
         type="button"
         onclick={() => runVerify(manualPath)}
@@ -358,10 +382,27 @@
     <!-- Success banner -->
     {#if report && !verifyError}
       <div
-        class="p-2 rounded-lg bg-emerald-950/40 border border-emerald-700/40 text-emerald-300 text-[11px] flex items-center gap-2"
+        data-testid="step2-scaffold-success"
+        class="p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-700/40 text-emerald-300 text-[11px] space-y-1"
       >
-        <span>✓</span><span>All directories verified &amp; campaign ready.</span
-        >
+        <div class="flex items-center justify-between gap-2">
+          <span class="flex items-center gap-2">
+            <span>✓</span>
+            <span>All 7 directories verified &amp; campaign ready.</span>
+          </span>
+          <span class="px-1.5 py-0.5 rounded bg-emerald-900/60 border border-emerald-700/50 text-[9px] font-mono uppercase">
+            {report.mode === 'backend'
+              ? 'Desktop Disk'
+              : report.mode === 'fs_access'
+                ? 'Browser Folder'
+                : 'Browser-Local'}
+          </span>
+        </div>
+        {#if srdSummary}
+          <div class="text-[10px] text-emerald-200/90 font-mono">
+            SRD 5.1 Baseline: {srdSummary.monstersCount} monsters, {srdSummary.spellsCount} spells, {srdSummary.itemsCount} items ready.
+          </div>
+        {/if}
       </div>
     {/if}
   </div>

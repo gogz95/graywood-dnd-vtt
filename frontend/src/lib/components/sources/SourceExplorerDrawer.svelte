@@ -25,6 +25,7 @@
   let selectedDocForReading = $state<SourceDocument | null>(null);
   let selectedDocChunks = $state<SourceChunk[]>([]);
   let isUploading = $state(false);
+  let confirmDeleteDocId = $state<string | null>(null);
 
   const enabledCount = $derived(documents.filter(d => d.isEnabled).length);
 
@@ -49,17 +50,20 @@
   }
 
   async function handleDeleteDoc(docId: string) {
-    if (confirm('Delete this source document and all its indexed chunks?')) {
-      await deleteDocumentAndChunks(docId);
-      if (selectedDocForReading?.id === docId) {
-        selectedDocForReading = null;
-        selectedDocChunks = [];
-      }
-      if (selectedResult?.docId === docId) {
-        selectedResult = null;
-      }
-      await refreshDocuments();
+    if (confirmDeleteDocId !== docId) {
+      confirmDeleteDocId = docId;
+      return;
     }
+    confirmDeleteDocId = null;
+    await deleteDocumentAndChunks(docId);
+    if (selectedDocForReading?.id === docId) {
+      selectedDocForReading = null;
+      selectedDocChunks = [];
+    }
+    if (selectedResult?.docId === docId) {
+      selectedResult = null;
+    }
+    await refreshDocuments();
   }
 
   async function handleSearch() {
@@ -224,13 +228,30 @@
                 >
                   📖
                 </button>
-                <button
-                  onclick={() => handleDeleteDoc(doc.id)}
-                  class="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 text-xs"
-                  title="Delete Document"
-                >
-                  🗑️
-                </button>
+                {#if confirmDeleteDocId === doc.id}
+                  <button
+                    onclick={() => handleDeleteDoc(doc.id)}
+                    class="px-1.5 py-0.5 rounded bg-rose-700 hover:bg-rose-600 text-white text-[10px] font-bold"
+                    title="Confirm delete document"
+                  >
+                    Confirm?
+                  </button>
+                  <button
+                    onclick={() => confirmDeleteDocId = null}
+                    class="px-1 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[10px]"
+                    title="Cancel delete"
+                  >
+                    ✕
+                  </button>
+                {:else}
+                  <button
+                    onclick={() => handleDeleteDoc(doc.id)}
+                    class="p-1 rounded text-slate-500 hover:text-rose-400 hover:bg-slate-800 text-xs"
+                    title="Delete Document"
+                  >
+                    🗑️
+                  </button>
+                {/if}
               </div>
             </div>
           {/each}

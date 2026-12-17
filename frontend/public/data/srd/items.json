@@ -1,0 +1,989 @@
+[
+  {
+    "id": "srd-longsword",
+    "name": "Longsword",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Versatile (1d10). A finely forged double-edged blade.",
+    "source": "SRD 5.1",
+    "cost": "15 gp",
+    "weight": 3,
+    "properties": [
+      "Versatile (1d10)"
+    ],
+    "damage": "1d8 slashing",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-shortbow",
+    "name": "Shortbow",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "A lightweight recurve bow made of seasoned wood.",
+    "source": "SRD 5.1",
+    "cost": "25 gp",
+    "weight": 2,
+    "properties": [
+      "Ammunition (range 80/320)",
+      "Two-Handed"
+    ],
+    "damage": "1d6 piercing",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-dagger",
+    "name": "Dagger",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Finesse, light, thrown (range 20/60).",
+    "source": "SRD 5.1",
+    "cost": "2 gp",
+    "weight": 1,
+    "properties": [
+      "Finesse",
+      "Light",
+      "Thrown (range 20/60)"
+    ],
+    "damage": "1d4 piercing",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-chain-shirt",
+    "name": "Chain Shirt",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Made of interlocking metal rings, a chain shirt is worn between layers of clothing or leather.",
+    "source": "SRD 5.1",
+    "cost": "50 gp",
+    "weight": 20,
+    "properties": [
+      "Medium Armor",
+      "AC 13 + Dex modifier (max 2)"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-shield",
+    "name": "Shield",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "A shield is made from wood or metal and is carried in one hand. Wielding a shield increases Armor Class by 2.",
+    "source": "SRD 5.1",
+    "cost": "10 gp",
+    "weight": 6,
+    "properties": [
+      "+2 AC"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-potion-of-healing",
+    "name": "Potion of Healing",
+    "type": "Potion",
+    "rarity": "Common",
+    "description": "A character who drinks the magical red fluid in this vial regains 2d4 + 2 hit points.",
+    "source": "SRD 5.1",
+    "cost": "50 gp",
+    "weight": 0.5,
+    "properties": [
+      "Consumable",
+      "Healing"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-backpack",
+    "name": "Backpack",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Can hold 1 cubic foot or 30 pounds of gear.",
+    "source": "SRD 5.1",
+    "cost": "2 gp",
+    "weight": 5,
+    "properties": [
+      "Container"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-hempen-rope",
+    "name": "Rope, Hempen (50 feet)",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Has 2 hit points and can be burst with a DC 17 Strength check.",
+    "source": "SRD 5.1",
+    "cost": "1 gp",
+    "weight": 10,
+    "properties": [
+      "Gear"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-torch",
+    "name": "Torch",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "A torch burns for 1 hour, providing bright light in a 20-foot radius and dim light for an additional 20 feet.",
+    "source": "SRD 5.1",
+    "cost": "1 cp",
+    "weight": 1,
+    "properties": [
+      "Light Source"
+    ],
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1"
+  },
+  {
+    "id": "srd-club",
+    "name": "Club",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Light simple melee weapon.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "1 sp",
+    "weight": 2,
+    "damage": "1d4 bludgeoning",
+    "properties": [
+      "Light"
+    ]
+  },
+  {
+    "id": "srd-greatclub",
+    "name": "Greatclub",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy two-handed wooden club.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2 sp",
+    "weight": 10,
+    "damage": "1d8 bludgeoning",
+    "properties": [
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-handaxe",
+    "name": "Handaxe",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Light thrown axe usable in melee or range.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 gp",
+    "weight": 2,
+    "damage": "1d6 slashing",
+    "properties": [
+      "Light",
+      "Thrown (range 20/60)"
+    ]
+  },
+  {
+    "id": "srd-javelin",
+    "name": "Javelin",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Simple thrown spear.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 sp",
+    "weight": 2,
+    "damage": "1d6 piercing",
+    "properties": [
+      "Thrown (range 30/120)"
+    ]
+  },
+  {
+    "id": "srd-mace",
+    "name": "Mace",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy flanged bludgeoning weapon.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 gp",
+    "weight": 4,
+    "damage": "1d6 bludgeoning",
+    "properties": [
+      "Simple Melee"
+    ]
+  },
+  {
+    "id": "srd-quarterstaff",
+    "name": "Quarterstaff",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Versatile wooden staff usable two-handed.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2 sp",
+    "weight": 4,
+    "damage": "1d6 bludgeoning",
+    "properties": [
+      "Versatile (1d8)"
+    ]
+  },
+  {
+    "id": "srd-spear",
+    "name": "Spear",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Versatile polearm usable thrown or in melee.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "1 gp",
+    "weight": 3,
+    "damage": "1d6 piercing",
+    "properties": [
+      "Thrown (range 20/60)",
+      "Versatile (1d8)"
+    ]
+  },
+  {
+    "id": "srd-crossbow-light",
+    "name": "Crossbow, Light",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Simple ranged crossbow.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "25 gp",
+    "weight": 5,
+    "damage": "1d8 piercing",
+    "properties": [
+      "Ammunition (range 80/320)",
+      "Loading",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-battleaxe",
+    "name": "Battleaxe",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Versatile martial axe.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "10 gp",
+    "weight": 4,
+    "damage": "1d8 slashing",
+    "properties": [
+      "Versatile (1d10)"
+    ]
+  },
+  {
+    "id": "srd-glaive",
+    "name": "Glaive",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy reach polearm.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "20 gp",
+    "weight": 6,
+    "damage": "1d10 slashing",
+    "properties": [
+      "Heavy",
+      "Reach",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-greataxe",
+    "name": "Greataxe",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Massive two-handed martial axe.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "30 gp",
+    "weight": 7,
+    "damage": "1d12 slashing",
+    "properties": [
+      "Heavy",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-greatsword",
+    "name": "Greatsword",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy two-handed martial blade.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "50 gp",
+    "weight": 6,
+    "damage": "2d6 slashing",
+    "properties": [
+      "Heavy",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-halberd",
+    "name": "Halberd",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy reach polearm.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "20 gp",
+    "weight": 6,
+    "damage": "1d10 slashing",
+    "properties": [
+      "Heavy",
+      "Reach",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-rapier",
+    "name": "Rapier",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Slender finesse thrusting sword.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "25 gp",
+    "weight": 2,
+    "damage": "1d8 piercing",
+    "properties": [
+      "Finesse"
+    ]
+  },
+  {
+    "id": "srd-scimitar",
+    "name": "Scimitar",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Curved light finesse blade.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "25 gp",
+    "weight": 3,
+    "damage": "1d6 slashing",
+    "properties": [
+      "Finesse",
+      "Light"
+    ]
+  },
+  {
+    "id": "srd-shortsword",
+    "name": "Shortsword",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Light finesse martial sword.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "10 gp",
+    "weight": 2,
+    "damage": "1d6 piercing",
+    "properties": [
+      "Finesse",
+      "Light"
+    ]
+  },
+  {
+    "id": "srd-warhammer",
+    "name": "Warhammer",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Versatile martial hammer.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "15 gp",
+    "weight": 2,
+    "damage": "1d8 bludgeoning",
+    "properties": [
+      "Versatile (1d10)"
+    ]
+  },
+  {
+    "id": "srd-longbow",
+    "name": "Longbow",
+    "type": "Weapon",
+    "rarity": "Common",
+    "description": "Heavy martial bow with long range.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "50 gp",
+    "weight": 2,
+    "damage": "1d8 piercing",
+    "properties": [
+      "Ammunition (range 150/600)",
+      "Heavy",
+      "Two-Handed"
+    ]
+  },
+  {
+    "id": "srd-leather-armor",
+    "name": "Leather Armor",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Breastplate and shoulder protectors made of stiffened leather.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "10 gp",
+    "weight": 10,
+    "armorClass": 11,
+    "properties": [
+      "Light Armor",
+      "AC 11 + Dex modifier"
+    ]
+  },
+  {
+    "id": "srd-studded-leather-armor",
+    "name": "Studded Leather Armor",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Supple leather reinforced with close-set rivets.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "45 gp",
+    "weight": 13,
+    "armorClass": 12,
+    "properties": [
+      "Light Armor",
+      "AC 12 + Dex modifier"
+    ]
+  },
+  {
+    "id": "srd-hide-armor",
+    "name": "Hide Armor",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Crude armor crafted from thick furs and pelts.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "10 gp",
+    "weight": 12,
+    "armorClass": 12,
+    "properties": [
+      "Medium Armor",
+      "AC 12 + Dex modifier (max 2)"
+    ]
+  },
+  {
+    "id": "srd-scale-mail",
+    "name": "Scale Mail",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Coat and leggings covered with overlapping metal scales.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "50 gp",
+    "weight": 45,
+    "armorClass": 14,
+    "properties": [
+      "Medium Armor",
+      "AC 14 + Dex modifier (max 2)",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-breastplate",
+    "name": "Breastplate",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Fitted metal chest piece worn with supple leather.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "400 gp",
+    "weight": 20,
+    "armorClass": 14,
+    "properties": [
+      "Medium Armor",
+      "AC 14 + Dex modifier (max 2)"
+    ]
+  },
+  {
+    "id": "srd-half-plate",
+    "name": "Half Plate",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Shaped metal plates covering most of the body.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "750 gp",
+    "weight": 40,
+    "armorClass": 15,
+    "properties": [
+      "Medium Armor",
+      "AC 15 + Dex modifier (max 2)",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-ring-mail",
+    "name": "Ring Mail",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Leather armor with heavy rings sewn into it.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "30 gp",
+    "weight": 40,
+    "armorClass": 14,
+    "properties": [
+      "Heavy Armor",
+      "AC 14",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-chain-mail",
+    "name": "Chain Mail",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Interlocking metal rings with padded fabric underneath.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "75 gp",
+    "weight": 55,
+    "armorClass": 16,
+    "properties": [
+      "Heavy Armor",
+      "AC 16",
+      "Str 13 Required",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-splint-armor",
+    "name": "Splint Armor",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Vertical metal strips riveted to a leather backing.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "200 gp",
+    "weight": 60,
+    "armorClass": 17,
+    "properties": [
+      "Heavy Armor",
+      "AC 17",
+      "Str 15 Required",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-plate-armor",
+    "name": "Plate Armor",
+    "type": "Armor",
+    "rarity": "Common",
+    "description": "Full suit of shaped interlocking metal plates.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "1,500 gp",
+    "weight": 65,
+    "armorClass": 18,
+    "properties": [
+      "Heavy Armor",
+      "AC 18",
+      "Str 15 Required",
+      "Stealth Disadvantage"
+    ]
+  },
+  {
+    "id": "srd-bedroll",
+    "name": "Bedroll",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Standard rolled blanket and sleeping pad for camp.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "1 gp",
+    "weight": 7,
+    "properties": [
+      "Camp"
+    ]
+  },
+  {
+    "id": "srd-crowbar",
+    "name": "Crowbar",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Grants advantage on Strength checks where leverage can be applied.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2 gp",
+    "weight": 5,
+    "properties": [
+      "Tool"
+    ]
+  },
+  {
+    "id": "srd-grappling-hook",
+    "name": "Grappling Hook",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Iron hook used with rope for climbing.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2 gp",
+    "weight": 4,
+    "properties": [
+      "Climbing"
+    ]
+  },
+  {
+    "id": "srd-healer-s-kit",
+    "name": "Healer's Kit",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Ten uses to stabilize a creature with 0 hit points without a Medicine check.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 gp",
+    "weight": 3,
+    "properties": [
+      "Medical"
+    ]
+  },
+  {
+    "id": "srd-lantern-hooded",
+    "name": "Lantern, Hooded",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Casts bright light in a 30-foot radius and dim light for an additional 30 feet for 6 hours per flask of oil.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 gp",
+    "weight": 2,
+    "properties": [
+      "Light Source"
+    ]
+  },
+  {
+    "id": "srd-oil-flask",
+    "name": "Oil (flask)",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Covers a 5-foot square or fuels a lantern for 6 hours; deals 5 fire damage if lit.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "1 sp",
+    "weight": 1,
+    "properties": [
+      "Consumable"
+    ]
+  },
+  {
+    "id": "srd-piton",
+    "name": "Piton",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Iron spike hammered into stone for climbing.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 cp",
+    "weight": 0.25,
+    "properties": [
+      "Climbing"
+    ]
+  },
+  {
+    "id": "srd-rations-1-day",
+    "name": "Rations (1 day)",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Dry foods suitable for extended travel.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 sp",
+    "weight": 2,
+    "properties": [
+      "Consumable"
+    ]
+  },
+  {
+    "id": "srd-rope-silk-50-feet",
+    "name": "Rope, Silk (50 feet)",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Has 2 hit points and can be burst with a DC 17 Strength check.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "10 gp",
+    "weight": 5,
+    "properties": [
+      "Gear"
+    ]
+  },
+  {
+    "id": "srd-thieves-tools",
+    "name": "Thieves' Tools",
+    "type": "Tools",
+    "rarity": "Common",
+    "description": "Includes a small file, lock picks, and pliers to disarm traps and open locks.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "25 gp",
+    "weight": 1,
+    "properties": [
+      "Tools"
+    ]
+  },
+  {
+    "id": "srd-tinderbox",
+    "name": "Tinderbox",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Flint, fire steel, and tinder used to light fires as an action.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5 sp",
+    "weight": 1,
+    "properties": [
+      "Gear"
+    ]
+  },
+  {
+    "id": "srd-waterskin",
+    "name": "Waterskin",
+    "type": "Adventuring Gear",
+    "rarity": "Common",
+    "description": "Holds 4 pints of liquid when full.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2 sp",
+    "weight": 5,
+    "properties": [
+      "Container"
+    ]
+  },
+  {
+    "id": "srd-potion-of-greater-healing",
+    "name": "Potion of Greater Healing",
+    "type": "Potion",
+    "rarity": "Uncommon",
+    "description": "Drinking this vial restores 4d4 + 4 hit points.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "150 gp",
+    "weight": 0.5,
+    "properties": [
+      "Consumable",
+      "Healing"
+    ]
+  },
+  {
+    "id": "srd-bag-of-holding",
+    "name": "Bag of Holding",
+    "type": "Wondrous Item",
+    "rarity": "Uncommon",
+    "description": "Interior space is larger than outside dimensions and holds up to 500 pounds while always weighing 15 pounds.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "4,000 gp",
+    "weight": 15,
+    "properties": [
+      "Container"
+    ]
+  },
+  {
+    "id": "srd-boots-of-elvenkind",
+    "name": "Boots of Elvenkind",
+    "type": "Wondrous Item",
+    "rarity": "Uncommon",
+    "description": "Your steps make no sound and you gain advantage on Dexterity (Stealth) checks involving moving silently.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "2,500 gp",
+    "weight": 1,
+    "properties": [
+      "Stealth"
+    ]
+  },
+  {
+    "id": "srd-cloak-of-protection",
+    "name": "Cloak of Protection",
+    "type": "Wondrous Item",
+    "rarity": "Uncommon",
+    "description": "You gain a +1 bonus to Armor Class and saving throws while wearing this cloak.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "3,500 gp",
+    "weight": 1,
+    "attunement": true,
+    "properties": [
+      "+1 AC",
+      "+1 Saving Throws"
+    ]
+  },
+  {
+    "id": "srd-gauntlets-of-ogre-power",
+    "name": "Gauntlets of Ogre Power",
+    "type": "Wondrous Item",
+    "rarity": "Uncommon",
+    "description": "Your Strength score is 19 while you wear these gauntlets.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "8,000 gp",
+    "weight": 2,
+    "attunement": true,
+    "properties": [
+      "Str 19"
+    ]
+  },
+  {
+    "id": "srd-immovable-rod",
+    "name": "Immovable Rod",
+    "type": "Rod",
+    "rarity": "Uncommon",
+    "description": "Pressing the button locks the iron rod magically in place, holding up to 8,000 pounds.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "5,000 gp",
+    "weight": 2,
+    "properties": [
+      "Utility"
+    ]
+  },
+  {
+    "id": "srd-ring-of-protection",
+    "name": "Ring of Protection",
+    "type": "Ring",
+    "rarity": "Rare",
+    "description": "You gain a +1 bonus to AC and saving throws while wearing this ring.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "3,500 gp",
+    "weight": 0,
+    "attunement": true,
+    "properties": [
+      "+1 AC",
+      "+1 Saving Throws"
+    ]
+  },
+  {
+    "id": "srd-wand-of-magic-missiles",
+    "name": "Wand of Magic Missiles",
+    "type": "Wand",
+    "rarity": "Uncommon",
+    "description": "Has 7 charges to cast Magic Missile without expending a spell slot.",
+    "source": "SRD 5.1",
+    "sourceBook": "SRD 5.1",
+    "packageId": "srd-5.1-core",
+    "origin": "SRD-5.1",
+    "cost": "8,000 gp",
+    "weight": 1,
+    "properties": [
+      "7 Charges"
+    ]
+  }
+]

@@ -1,6 +1,7 @@
 <!-- CanvasDrawingToolbar.svelte — Tactical Canvas Vector Drawing & Fog of War Tools -->
 <script lang="ts">
   import { canvasStore } from '../../../stores/canvasStore.svelte';
+  import { historyStore } from '../../stores/historyStore.svelte';
   import { ingestPipelineStore } from '../../services/ingest/ingestPipelineStore.svelte';
   import { assetBrowserStore } from '../../stores/assetBrowserStore.svelte';
   import type { WallSegment } from '../../canvas/parsers/dungeonScrawlParser';
@@ -25,6 +26,7 @@
   let brushColor = $state('#ef4444');
   let strokeWidth = $state(4);
   let snapToGrid = $state(true);
+  let confirmClearWalls = $state(false);
 
   // Active vector polygon points accumulator
   let polyPoints = $state<{ x: number; y: number }[]>([]);
@@ -80,9 +82,15 @@
   }
 
   function handleClearAllWalls() {
-    if (confirm('Clear all line-of-sight vector walls?')) {
-      canvasStore.clearWalls();
+    if (!confirmClearWalls) {
+      confirmClearWalls = true;
+      setTimeout(() => {
+        confirmClearWalls = false;
+      }, 4000);
+      return;
     }
+    confirmClearWalls = false;
+    canvasStore.clearWalls();
   }
 </script>
 
@@ -173,13 +181,45 @@
 
   <div class="h-4 w-[1px] bg-slate-800 mx-0.5"></div>
 
+  <!-- Undo / Redo Ring Buffer Controls -->
+  <div class="flex items-center gap-1">
+    <button
+      type="button"
+      onclick={() => historyStore.undo()}
+      disabled={!historyStore.canUndo}
+      aria-label="Undo Battlemat Action"
+      title={historyStore.lastUndoLabel ? `Undo: ${historyStore.lastUndoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+      class="px-2 py-1 rounded-lg font-bold text-[11px] transition-all flex items-center gap-1 {historyStore.canUndo
+        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+        : 'bg-slate-900/50 text-slate-600 cursor-not-allowed'}"
+    >
+      <span>↩</span>
+      <span class="hidden sm:inline">Undo</span>
+    </button>
+    <button
+      type="button"
+      onclick={() => historyStore.redo()}
+      disabled={!historyStore.canRedo}
+      aria-label="Redo Battlemat Action"
+      title={historyStore.lastRedoLabel ? `Redo: ${historyStore.lastRedoLabel} (Ctrl+Y)` : 'Redo (Ctrl+Y)'}
+      class="px-2 py-1 rounded-lg font-bold text-[11px] transition-all flex items-center gap-1 {historyStore.canRedo
+        ? 'bg-slate-800 hover:bg-slate-700 text-slate-200'
+        : 'bg-slate-900/50 text-slate-600 cursor-not-allowed'}"
+    >
+      <span>↪</span>
+      <span class="hidden sm:inline">Redo</span>
+    </button>
+  </div>
+
+  <div class="h-4 w-[1px] bg-slate-800 mx-0.5"></div>
+
   <!-- Clear Walls -->
   <button
     onclick={handleClearAllWalls}
-    class="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-slate-800 rounded-xl transition-colors"
+    class="p-1.5 rounded-xl transition-colors {confirmClearWalls ? 'bg-rose-900/70 text-rose-200 text-[10px] font-bold px-2' : 'text-slate-500 hover:text-rose-400 hover:bg-slate-800'}"
     title="Clear All Wall Vectors ({canvasStore.walls.length} active)"
   >
-    🗑️
+    {confirmClearWalls ? 'Confirm Clear?' : '🗑️'}
   </button>
 
   <div class="h-4 w-[1px] bg-slate-800 mx-0.5"></div>

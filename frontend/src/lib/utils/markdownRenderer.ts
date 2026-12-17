@@ -1,6 +1,8 @@
 // src/lib/utils/markdownRenderer.ts
 // GitHub Flavored Markdown (GFM) renderer with table support, strikethrough, and task lists.
 
+import { escapeHtml, sanitizeRenderedHtml, sanitizeUrl } from './htmlSanitizer';
+
 export interface MarkdownOptions {
   gfm?: boolean;
   breaks?: boolean;
@@ -44,6 +46,18 @@ export function renderMarkdown(md: string, options: MarkdownOptions = defaultOpt
   if (!options.isDm) {
     html = stripSecretCallouts(html);
   }
+
+  // Neutralize raw HTML tags while keeping leading blockquote markers (`> `) intact
+  html = html
+    .split('\n')
+    .map((line) => {
+      const bqMatch = line.match(/^([ \t]*>[ \t]?)(.*)$/);
+      if (bqMatch) {
+        return `${bqMatch[1]}${escapeHtml(bqMatch[2])}`;
+      }
+      return escapeHtml(line);
+    })
+    .join('\n');
 
   // Parse Obsidian / Quartz / ITS Callout blocks: > [!type] Title...
   // Supported types: secret, gm, danger, parchment, letter, statblock, note, tip, warning
@@ -216,7 +230,8 @@ export function renderMarkdown(md: string, options: MarkdownOptions = defaultOpt
     }
   }
 
-  return finalLines.join(options.breaks ? '<br />\n' : '\n');
+  const rendered = finalLines.join(options.breaks ? '<br />\n' : '\n');
+  return sanitizeRenderedHtml(rendered);
 }
 
 function renderInline(text: string): string {
@@ -231,8 +246,12 @@ function renderInline(text: string): string {
   out = out.replace(/_([^_]+)_/g, '<em class="italic text-slate-300">$1</em>');
   // Strikethrough
   out = out.replace(/~~([^~]+)~~/g, '<del class="line-through text-slate-500">$1</del>');
-  // Links
-  out = out.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-2">$1</a>');
+  // Links (only safe relative or http/https URLs; allow balanced inner parens)
+  out = out.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^)]*\))+)\)/g, (_m, label: string, url: string) => {
+    const safeHref = sanitizeUrl(url);
+    if (!safeHref) return escapeHtml(label);
+    return `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:text-indigo-300 underline underline-offset-2">${label}</a>`;
+  });
 
   return out;
 }

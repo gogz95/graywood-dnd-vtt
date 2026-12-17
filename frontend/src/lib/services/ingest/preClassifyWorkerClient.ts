@@ -98,10 +98,18 @@ export function preClassifyWithWorker(
   onProgress?: ProgressCallback,
   timeoutMs = 30000
 ): Promise<PreClassifySuccess> {
+  if (file.size === 0) {
+    return Promise.reject(new Error(`Source file "${fileName}" is empty (0 B) or unreadable.`));
+  }
+
   const active = getWorker();
   if (!active) {
     return Promise.reject(new Error('Ingestion worker unavailable'));
   }
+
+  const isLargeOrPdf =
+    fileName.toLowerCase().endsWith('.pdf') || file.size > 4 * 1024 * 1024;
+  const sliceForWorker = isLargeOrPdf ? file.slice(0, 65536) : file;
 
   return new Promise<PreClassifySuccess>((resolve, reject) => {
     let settled = false;
@@ -164,7 +172,7 @@ export function preClassifyWithWorker(
     active.addEventListener('message', onMessage);
     active.addEventListener('error', onError);
 
-    readAsArrayBuffer(file).then(
+    readAsArrayBuffer(sliceForWorker).then(
       (buffer) => {
         if (settled) return;
         const task: IngestionWorkerTask = { id: taskId, name: fileName, buffer };

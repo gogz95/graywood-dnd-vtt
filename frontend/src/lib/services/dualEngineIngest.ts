@@ -5,7 +5,11 @@ import { compendiumDb } from '../db/compendiumDb';
 import type { IngestedTable, IngestResult } from '../types/compendium';
 import { bestiaryStore } from '../stores/bestiaryStore.svelte';
 import { compendiumStore } from '../stores/compendiumStore.svelte';
-import { parseMonstersFromText, parseSpellsFromText } from '../importers/pdfRuleExtractor';
+import {
+  parseMonstersFromText,
+  parseSpellsFromText,
+  parseItemsFromText,
+} from '../importers/pdfRuleExtractor';
 
 export type IngestionMode = 'deterministic' | 'llm' | 'auto';
 
@@ -64,10 +68,10 @@ export function parseDeterministic(rawText: string, sourceName: string = 'Import
     }
   }
 
-  // 2. Extract Monsters & Spells using standard SRD heuristic parsers
+  // 2. Extract Monsters, Spells & Items using standard SRD heuristic parsers
   const monsters = parseMonstersFromText(normalized, sourceName, packageId);
   const spells = parseSpellsFromText(normalized, sourceName, packageId);
-  const items: any[] = [];
+  const items = parseItemsFromText(normalized, sourceName, packageId);
 
   return { monsters, spells, items, tables };
 }

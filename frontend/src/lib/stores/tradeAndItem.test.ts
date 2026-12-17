@@ -9,7 +9,6 @@ import {
   tradeAuditLogsStore,
   activeTradeOfferStore,
 } from '../network/broadcastBridge';
-import { get } from 'svelte/store';
 
 describe('DM Manual Custom Item Creation & Dispatch + Peer-to-Peer Trading', () => {
 
@@ -321,7 +320,7 @@ describe('DM Manual Custom Item Creation & Dispatch + Peer-to-Peer Trading', () 
 
       expect(offer.trade_id).toBeDefined();
 
-      const auditLogs = get(tradeAuditLogsStore);
+      const auditLogs = tradeAuditLogsStore.current;
       expect(auditLogs.length).toBeGreaterThan(0);
       const firstLog = auditLogs[0];
       expect(firstLog.status).toBe('OFFERED');
@@ -362,7 +361,7 @@ describe('DM Manual Custom Item Creation & Dispatch + Peer-to-Peer Trading', () 
       expect(receiverPack.find(i => i.name === 'Ring of Feather Fall')).toBeDefined();
 
       // Verify audit log
-      const auditLogs = get(tradeAuditLogsStore);
+      const auditLogs = tradeAuditLogsStore.current;
       const acceptLog = auditLogs.find(l => l.status === 'ACCEPTED');
       expect(acceptLog).toBeDefined();
       expect(acceptLog?.item_name).toBe('Ring of Feather Fall');
@@ -391,7 +390,7 @@ describe('DM Manual Custom Item Creation & Dispatch + Peer-to-Peer Trading', () 
 
       declineTradeOffer(offer, 'Inventory full, cannot accept ring');
 
-      const auditLogs = get(tradeAuditLogsStore);
+      const auditLogs = tradeAuditLogsStore.current;
       const declineLog = auditLogs.find(l => l.status === 'DECLINED');
       expect(declineLog).toBeDefined();
       expect(declineLog?.notes).toBe('Inventory full, cannot accept ring');

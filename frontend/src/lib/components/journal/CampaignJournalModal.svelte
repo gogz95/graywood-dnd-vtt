@@ -7,6 +7,7 @@
   import { sendWsEvent } from '../../../stores/websocketStore';
   import { broadcaster } from '../../services/broadcaster';
   import StatblockDrawer, { type SelectedCompendiumEntry } from '../compendium/StatblockDrawer.svelte';
+  import { escapeHtml, sanitizeRenderedHtml } from '$lib/utils/htmlSanitizer';
 
   let {
     isOpen = $bindable(false),
@@ -169,7 +170,7 @@ The sarcophagus contains a false bottom hiding a trapped glyph. DC 15 Perception
   function parseMarkdown(src: string, isDm: boolean): string {
     if (!src) return '';
 
-    let text = src;
+    let text = escapeHtml(src);
 
     // Filter secret callouts based on visibility mode
     if (!isDm) {
@@ -212,7 +213,7 @@ The sarcophagus contains a false bottom hiding a trapped glyph. DC 15 Perception
     text = text.replace(/^# (.*$)/gim, '<h1 class="text-2xl font-black text-amber-300 mt-2 mb-4">$1</h1>');
 
     // Blockquotes
-    text = text.replace(/^\> (.*$)/gim, '<blockquote class="border-l-2 border-indigo-500/80 pl-3 py-1 my-2 text-slate-400 italic bg-slate-900/50 rounded-r">$1</blockquote>');
+    text = text.replace(/^&gt;\s*(.*$)/gim, '<blockquote class="border-l-2 border-indigo-500/80 pl-3 py-1 my-2 text-slate-400 italic bg-slate-900/50 rounded-r">$1</blockquote>');
 
     // Bold & Italics
     text = text.replace(/\*\*(.*?)\*\*/gim, '<strong class="font-bold text-slate-100">$1</strong>');
@@ -224,7 +225,7 @@ The sarcophagus contains a false bottom hiding a trapped glyph. DC 15 Perception
     // Paragraph breaks
     text = text.replace(/\n\n+/g, '<div class="h-3"></div>');
 
-    return text;
+    return sanitizeRenderedHtml(text);
   }
 
   function handleContainerClick(e: MouseEvent) {

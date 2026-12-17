@@ -5,6 +5,7 @@
 
   import type { HandoutTheme, WaxSealType } from '../../network/broadcastBridge';
   import { renderMarkdown, stripSecretCallouts } from '../../utils/markdownRenderer';
+  import { escapeHtml as sanitizeEscapeHtml, sanitizeRenderedHtml } from '../../utils/htmlSanitizer';
 
   let {
     title = 'Official Document',
@@ -37,8 +38,18 @@
       html = stripSecretCallouts(html);
     }
 
-    // Normalize newlines
-    html = html.replace(/\r\n/g, '\n');
+    // Normalize newlines and escape raw HTML tags while preserving leading blockquote `> `
+    html = html
+      .replace(/\r\n/g, '\n')
+      .split('\n')
+      .map((line) => {
+        const bqMatch = line.match(/^([ \t]*>[ \t]?)(.*)$/);
+        if (bqMatch) {
+          return `${bqMatch[1]}${sanitizeEscapeHtml(bqMatch[2])}`;
+        }
+        return sanitizeEscapeHtml(line);
+      })
+      .join('\n');
 
     // Handle standard Obsidian/ITS callout syntax within Parchment documents
     html = html.replace(/^[ \t]*>[ \t]*\[!([a-zA-Z0-9_-]+)\][ \t]*([^\n]*)(?:\n([ \t]*>[^\n]*))*/gim, (fullMatch) => {
@@ -211,7 +222,7 @@
       }
     }
 
-    return finalLines.join('\n');
+    return sanitizeRenderedHtml(finalLines.join('\n'));
   }
 
   function parseInlineMarkdown(text: string): string {

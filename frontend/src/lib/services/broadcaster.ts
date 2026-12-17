@@ -35,8 +35,8 @@ class BroadcasterService {
       if (stored) {
         this.currentHandout = JSON.parse(stored);
       }
-    } catch {
-      // storage quota or parsing safe
+    } catch (err) {
+      console.warn('[broadcaster] Failed loading stored handout:', err);
     }
 
     if ('BroadcastChannel' in window) {
@@ -51,8 +51,8 @@ class BroadcasterService {
             this.notify(event.data);
           }
         };
-      } catch {
-        // fallback
+      } catch (err) {
+        console.warn('[broadcaster] BroadcastChannel unavailable:', err);
       }
     }
   }
@@ -62,16 +62,16 @@ class BroadcasterService {
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[broadcaster] Failed persisting handout:', err);
       }
     }
 
     const msg: BroadcastHandoutEvent = { type: 'SHOW_HANDOUT', payload };
     try {
       this.channel?.postMessage(msg);
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[broadcaster] Failed broadcasting SHOW_HANDOUT:', err);
     }
 
     if (typeof window !== 'undefined') {
@@ -85,16 +85,16 @@ class BroadcasterService {
     if (typeof localStorage !== 'undefined') {
       try {
         localStorage.removeItem(STORAGE_KEY);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[broadcaster] Failed removing stored handout:', err);
       }
     }
 
     const msg: BroadcastHandoutEvent = { type: 'HIDE_HANDOUT' };
     try {
       this.channel?.postMessage(msg);
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[broadcaster] Failed broadcasting HIDE_HANDOUT:', err);
     }
 
     if (typeof window !== 'undefined') {

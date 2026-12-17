@@ -39,6 +39,11 @@ export interface InventoryItem {
 
 export interface CurrencyPouch {
   character_id: string;
+  cp?: number;
+  sp?: number;
+  ep?: number;
+  gp?: number;
+  pp?: number;
   concord_sovereigns: number;
   ay_modlahd_sun_disks: number;
   rucean_rings: number;

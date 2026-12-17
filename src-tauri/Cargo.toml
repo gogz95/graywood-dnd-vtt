@@ -16,7 +16,6 @@ serde_json = "1.0"
 thiserror = "1.0"
 axum = { version = "0.7", features = ["ws", "multipart"] }
 tokio = { version = "1.38", features = ["full"] }
-tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["fs", "cors", "trace"] }
 futures-util = "0.3"
 hmac = "0.12"
@@ -31,6 +30,9 @@ tauri = { version = "2.0", features = [] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 walkdir = "2.5.0"
+
+[dev-dependencies]
+tower = { version = "0.4", features = ["util"] }
 
 [features]
 default = []

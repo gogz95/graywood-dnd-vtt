@@ -49,7 +49,7 @@
       document.body.removeChild(a);
       URL.revokeObjectURL(url);
     } catch {
-      alert('Emergency backup creation failed. Please check storage status.');
+      errorMessage = 'Emergency backup creation failed. Please check storage status.';
     } finally {
       isBackingUp = false;
     }

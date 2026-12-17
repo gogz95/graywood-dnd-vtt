@@ -14,6 +14,8 @@
 
   let isDeploying = $state(false);
   let toastMessage = $state<string | null>(null);
+  let deployError = $state<string | null>(null);
+  let pendingDeployId = $state<string | null>(null);
 
   function showToast(msg: string) {
     toastMessage = msg;
@@ -23,11 +25,14 @@
   }
 
   async function handleDeployEncounter(encounterId: string) {
-    const confirmDeploy = confirm(
-      'Overwrite active scene tokens and initialize "Ambush at Triboar Trail" with tactical wall colliders and combat initiative?'
-    );
-    if (!confirmDeploy) return;
+    if (pendingDeployId !== encounterId) {
+      pendingDeployId = encounterId;
+      deployError = null;
+      return;
+    }
 
+    pendingDeployId = null;
+    deployError = null;
     isDeploying = true;
     try {
       const res = await loadEncounter(encounterId);
@@ -38,11 +43,11 @@
           onClose();
         }, 600);
       } else {
-        alert('Failed to deploy encounter.');
+        deployError = 'Failed to deploy encounter.';
       }
     } catch (e) {
       console.error(e);
-      alert('Error launching encounter.');
+      deployError = 'Error launching encounter.';
     } finally {
       isDeploying = false;
     }
@@ -88,6 +93,12 @@
       {#if toastMessage}
         <div class="px-4 py-2 bg-emerald-950 border-b border-emerald-800/80 text-emerald-300 text-xs font-bold text-center animate-in fade-in">
           {toastMessage}
+        </div>
+      {/if}
+      {#if deployError}
+        <div class="px-4 py-2 bg-rose-950 border-b border-rose-800/80 text-rose-200 text-xs font-bold flex items-center justify-between" role="alert">
+          <span>⚠️ {deployError}</span>
+          <button type="button" onclick={() => deployError = null} class="text-rose-300 hover:text-white">✕</button>
         </div>
       {/if}
 
@@ -137,15 +148,32 @@
               <span class="text-[11px] font-mono text-slate-500">
                 Auto-rolls initiative & mounts LOS colliders
               </span>
-              <button
-                type="button"
-                onclick={() => handleDeployEncounter('triboar_ambush')}
-                disabled={isDeploying}
-                class="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-lg shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50"
-              >
-                <span>⚔️</span>
-                <span>{isDeploying ? 'Deploying...' : 'Deploy to Canvas'}</span>
-              </button>
+              <div class="flex items-center gap-2">
+                {#if pendingDeployId === 'triboar_ambush'}
+                  <button
+                    type="button"
+                    onclick={() => pendingDeployId = null}
+                    class="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded-lg"
+                  >
+                    Cancel
+                  </button>
+                {/if}
+                <button
+                  type="button"
+                  onclick={() => handleDeployEncounter('triboar_ambush')}
+                  disabled={isDeploying}
+                  class="px-4 py-2 text-white text-xs font-bold rounded-lg shadow-md transition-all flex items-center gap-1.5 disabled:opacity-50 {pendingDeployId === 'triboar_ambush' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-rose-600 hover:bg-rose-500'}"
+                >
+                  <span>⚔️</span>
+                  <span>
+                    {isDeploying
+                      ? 'Deploying...'
+                      : pendingDeployId === 'triboar_ambush'
+                        ? 'Confirm Deploy (Overwrites Tokens)?'
+                        : 'Deploy to Canvas'}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -51,17 +51,45 @@ pub struct IngestPdfProgress {
 /// Parses literal text blocks, escapes, and reconstructs structured 5e Markdown,
 /// skipping binary image/font streams to prevent thread starvation.
 pub fn parse_pdf_bytes(file_name: &str, bytes: &[u8]) -> Result<PdfImportReport, String> {
+    if bytes.is_empty() {
+        return Err(format!(
+            "PDF file '{}' is empty (0 B) or unreadable.",
+            file_name
+        ));
+    }
     if bytes.len() < 5 || &bytes[0..4] != b"%PDF" {
         return Err("Invalid file header: Not a valid PDF document".to_string());
     }
 
+    let decompressed_streams = crate::services::pdf_compiler::extract_pdf_page_streams(bytes);
     let mut raw_strings = Vec::new();
+
+    if !decompressed_streams.is_empty() {
+        for (idx, stream_bytes) in decompressed_streams.iter().enumerate() {
+            let layout =
+                crate::services::pdf_compiler::parse_page_text_layout(stream_bytes, idx + 1);
+            let page_text = layout.reconstruct_two_column_text();
+            for line in page_text.lines() {
+                let trimmed = line.trim();
+                if !trimmed.is_empty() {
+                    raw_strings.push(trimmed.to_string());
+                    if raw_strings.len() >= 40_000 {
+                        break;
+                    }
+                }
+            }
+            if raw_strings.len() >= 40_000 {
+                break;
+            }
+        }
+    }
+
     let mut in_text_block = false;
     let mut i = 0;
     let len = bytes.len();
 
-    // Fast-scan stream tokens between BT and ET
-    while i < len {
+    // Fast-scan uncompressed BT/ET stream tokens only if Flate/layout pass yielded nothing
+    while raw_strings.is_empty() && i < len {
         // Fast-skip binary image/font streams to avoid evaluating millions of raster bytes
         if i + 6 <= len && &bytes[i..i + 6] == b"stream" {
             let lookback_start = i.saturating_sub(256);
@@ -195,13 +223,10 @@ pub fn parse_pdf_bytes(file_name: &str, bytes: &[u8]) -> Result<PdfImportReport,
 
     // Reconstruct structural Markdown
     let mut chapters = Vec::new();
-    let mut statblocks = Vec::new();
     let mut full_markdown = String::new();
 
     let mut current_chapter_title = "Prologue / Overview".to_string();
     let mut current_chapter_lines = Vec::new();
-
-    let mut current_statblock: Option<ParsedStatblock> = None;
 
     let extract_encounters = |lines: &[String]| -> Vec<ParsedEncounter> {
         let mut encounters = Vec::new();
@@ -306,26 +331,6 @@ pub fn parse_pdf_bytes(file_name: &str, bytes: &[u8]) -> Result<PdfImportReport,
             continue;
         }
 
-        // Detect 5e Monster Statblock markers
-        if line.contains("Armor Class") && line.contains("Hit Points") {
-            let sb = ParsedStatblock {
-                name: current_chapter_title.clone(),
-                cr: "1".to_string(),
-                ac: 12,
-                hp: 20,
-                raw_markdown: format!(
-                    "> ### {}\n> *Medium humanoid, unaligned*\n> ---\n> {}",
-                    current_chapter_title, line
-                ),
-            };
-            current_statblock = Some(sb);
-        }
-
-        if let Some(mut sb) = current_statblock.take() {
-            sb.raw_markdown.push_str(&format!("\n> {}", line));
-            statblocks.push(sb);
-        }
-
         current_chapter_lines.push(line.clone());
         full_markdown.push_str(&line);
         full_markdown.push('\n');
@@ -340,6 +345,28 @@ pub fn parse_pdf_bytes(file_name: &str, bytes: &[u8]) -> Result<PdfImportReport,
             encounters: encs,
         });
     }
+
+    let statblocks: Vec<ParsedStatblock> =
+        crate::services::statblock_extractor::extract_entities_from_text(
+            &full_markdown,
+            file_name,
+            1,
+        )
+        .into_iter()
+        .filter(|e| e.entity_type == "monster")
+        .map(|e| ParsedStatblock {
+            name: e.name.clone(),
+            cr: e
+                .mechanics
+                .get("cr")
+                .and_then(|v| v.as_str())
+                .unwrap_or("1")
+                .to_string(),
+            ac: e.mechanics.get("ac").and_then(|v| v.as_i64()).unwrap_or(10) as i32,
+            hp: e.mechanics.get("hp").and_then(|v| v.as_i64()).unwrap_or(10) as i32,
+            raw_markdown: e.mechanics.to_string(),
+        })
+        .collect();
 
     Ok(PdfImportReport {
         file_name: file_name.to_string(),
@@ -542,4 +569,38 @@ pub async fn parse_adventure_pdfs_batch(
         tokio::task::yield_now().await;
     }
     Ok(reports)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_compressed_pdf_extracts_real_statblock_and_rejects_empty() {
+        use flate2::write::ZlibEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        let empty_err = parse_pdf_bytes("missing.pdf", &[]).unwrap_err();
+        assert!(empty_err.contains("empty (0 B)"));
+
+        let stream_body = b"BT\n1 0 0 1 100 720 Tm (Shadow Panther) Tj\n1 0 0 1 100 704 Tm (Medium monstrosity, unaligned) Tj\n1 0 0 1 100 688 Tm (Armor Class 14) Tj\n1 0 0 1 100 672 Tm (Hit Points 33) Tj\n1 0 0 1 100 656 Tm (Challenge 2) Tj\nET";
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(stream_body).unwrap();
+        let compressed = encoder.finish().unwrap();
+
+        let mut pdf_bytes = Vec::new();
+        pdf_bytes.extend_from_slice(
+            b"%PDF-1.4\n1 0 obj\n<< /Length 99 /Filter /FlateDecode >>\nstream\n",
+        );
+        pdf_bytes.extend_from_slice(&compressed);
+        pdf_bytes.extend_from_slice(b"\nendstream\nendobj\n%%EOF");
+
+        let report = parse_pdf_bytes("monsters.pdf", &pdf_bytes).expect("parse valid pdf");
+        assert_eq!(report.statblocks.len(), 1);
+        assert_eq!(report.statblocks[0].name, "Shadow Panther");
+        assert_eq!(report.statblocks[0].ac, 14);
+        assert_eq!(report.statblocks[0].hp, 33);
+        assert_eq!(report.statblocks[0].cr, "2");
+    }
 }

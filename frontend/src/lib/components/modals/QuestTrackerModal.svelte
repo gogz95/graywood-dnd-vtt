@@ -2,8 +2,9 @@
 <!-- Directed Acyclic Graph (DAG) Quest Tracker & Branching Outcome Drawer -->
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { questEngine } from '../../services/questEngine';
+  import { getPartyGoldGp } from '../../utils/srdBaseline';
   import type { QuestNode, QuestNodeStatus } from '../../types/campaign';
 
   let { isOpen = $bindable(false) }: { isOpen?: boolean } = $props();
@@ -11,6 +12,9 @@
   let quests = $state<QuestNode[]>(questEngine.getAllNodes());
   let selectedCategory = $state<string>('All');
   let selectedNode = $state<QuestNode | null>(null);
+  let partyGoldGp = $state<number>(getPartyGoldGp());
+  let confirmReset = $state(false);
+  let confirmDelete = $state(false);
 
   // New Quest Form
   let isCreating = $state(false);
@@ -23,21 +27,55 @@
 
   export function open() {
     isOpen = true;
-    syncQuests();
-    if (quests.length > 0 && !selectedNode) {
-      selectedNode = quests[0];
-    }
   }
 
+  $effect(() => {
+    if (isOpen) {
+      untrack(() => {
+        confirmReset = false;
+        confirmDelete = false;
+        syncQuests();
+        if (quests.length > 0 && !selectedNode) {
+          selectedNode = quests[0];
+        }
+      });
+    }
+  });
+
   export function close() {
+    confirmReset = false;
+    confirmDelete = false;
     isOpen = false;
   }
 
   function syncQuests() {
     quests = questEngine.getAllNodes();
+    partyGoldGp = getPartyGoldGp();
     if (selectedNode) {
       selectedNode = questEngine.getNode(selectedNode.id) || quests[0] || null;
     }
+  }
+
+  function handleResetQuests() {
+    if (!confirmReset) {
+      confirmReset = true;
+      return;
+    }
+    confirmReset = false;
+    questEngine.resetToPresets();
+    syncQuests();
+  }
+
+  function handleDeleteSelected() {
+    if (!selectedNode) return;
+    if (!confirmDelete) {
+      confirmDelete = true;
+      return;
+    }
+    confirmDelete = false;
+    questEngine.deleteQuestNode(selectedNode.id);
+    selectedNode = null;
+    syncQuests();
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -129,11 +167,12 @@
           {/each}
         </div>
         <div class="actions-group">
+          <span class="reward-tag gold" data-testid="quest-party-gold">Treasury: {partyGoldGp} GP</span>
           <button class="action-btn" onclick={() => (isCreating = !isCreating)}>
             {isCreating ? 'Cancel' : '+ New Quest Node'}
           </button>
-          <button class="action-btn secondary" onclick={() => questEngine.resetToPresets()}>
-            Reset to Starter
+          <button class="action-btn secondary" onclick={handleResetQuests}>
+            {confirmReset ? 'Confirm Reset Starter?' : 'Reset to Starter'}
           </button>
         </div>
       </div>
@@ -261,7 +300,12 @@
               <!-- Rewards -->
               {#if selectedNode.rewards}
                 <div class="rewards-box">
-                  <span class="box-title">Completion Rewards</span>
+                  <span class="box-title">
+                    Completion Rewards
+                    {#if (selectedNode as QuestNode & { rewardsAwarded?: boolean }).rewardsAwarded}
+                      <span class="reward-tag" data-testid="quest-rewards-claimed">✓ Rewards Claimed</span>
+                    {/if}
+                  </span>
                   <div class="rewards-tags">
                     {#if selectedNode.rewards.xp}
                       <span class="reward-tag">+{selectedNode.rewards.xp} XP</span>
@@ -309,6 +353,12 @@
                     disabled={selectedNode.status === 'locked'}
                   >
                     🔒 Lock
+                  </button>
+                  <button
+                    class="state-btn fail"
+                    onclick={handleDeleteSelected}
+                  >
+                    {confirmDelete ? 'Confirm Delete' : '🗑 Delete'}
                   </button>
                 </div>
               </div>

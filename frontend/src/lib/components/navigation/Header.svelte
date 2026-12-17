@@ -9,6 +9,7 @@
   import { curtainStore } from '../../stores/curtainStore.svelte';
   import { canvasStore } from '../../../stores/canvasStore.svelte';
   import { broadcaster } from '../../services/broadcaster';
+  import { sanitizeUrl } from '../../utils/htmlSanitizer';
   import AddonSlotHost from '../system/AddonSlotHost.svelte';
 
   let {
@@ -34,8 +35,10 @@
   } = $props();
 
   let isCastMenuOpen = $state(false);
-
-
+  let isCastHandoutOpen = $state(false);
+  let castHandoutTitle = $state('');
+  let castHandoutUrl = $state('');
+  let castHandoutError = $state<string | null>(null);
 
   function setCastSource(source: 'battlemap' | 'atlas' | 'blackout') {
     projectorStore.setCastingSource(source);
@@ -44,16 +47,31 @@
 
   function handleCastHandout() {
     isCastMenuOpen = false;
-    const promptTitle = prompt('Handout Title / Name:');
-    if (!promptTitle) return;
-    const promptUrl = prompt('Image / Handout URL:')?.trim();
-    if (!promptUrl) return;
+    castHandoutError = null;
+    isCastHandoutOpen = true;
+  }
+
+  function submitCastHandout() {
+    const cleanTitle = castHandoutTitle.trim();
+    if (!cleanTitle) {
+      castHandoutError = 'Handout title is required.';
+      return;
+    }
+    const safeUrl = sanitizeUrl(castHandoutUrl, { allowDataImage: true });
+    if (!safeUrl) {
+      castHandoutError = 'Enter a valid relative (/assets/...) or http(s) image URL.';
+      return;
+    }
     broadcaster.showHandout({
       mediaId: `cast-${Date.now()}`,
-      title: promptTitle,
-      url: promptUrl,
+      title: cleanTitle,
+      url: safeUrl,
       caption: 'Cast to Player & Projector Screen from DM Workstation',
     });
+    castHandoutTitle = '';
+    castHandoutUrl = '';
+    castHandoutError = null;
+    isCastHandoutOpen = false;
   }
 
   function openProjectorTab() {
@@ -320,4 +338,76 @@
       <span class="hidden md:inline ml-1">Dice</span>
     </button>
   </div>
+
+  {#if isCastHandoutOpen}
+    <div
+      class="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4"
+      role="presentation"
+      onclick={(e) => { if (e.target === e.currentTarget) isCastHandoutOpen = false; }}
+      onkeydown={(e) => { if (e.key === 'Escape') isCastHandoutOpen = false; }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Cast Handout Image"
+        tabindex="-1"
+        class="w-full max-w-sm bg-slate-900 border border-slate-700 rounded-2xl p-4 shadow-2xl space-y-3 text-xs text-slate-100"
+      >
+        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+          <h3 class="font-bold uppercase tracking-wider text-indigo-300">Cast Handout / Art</h3>
+          <button
+            type="button"
+            onclick={() => (isCastHandoutOpen = false)}
+            class="text-slate-400 hover:text-white"
+            aria-label="Close Cast Handout Dialog"
+          >
+            ✕
+          </button>
+        </div>
+
+        <label class="block space-y-1">
+          <span class="text-[10px] font-bold uppercase text-slate-400">Handout Title</span>
+          <input
+            type="text"
+            aria-label="Handout Title"
+            placeholder="e.g. Ancient Vault Key"
+            bind:value={castHandoutTitle}
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-indigo-500"
+          />
+        </label>
+
+        <label class="block space-y-1">
+          <span class="text-[10px] font-bold uppercase text-slate-400">Image URL</span>
+          <input
+            type="text"
+            aria-label="Handout Image URL"
+            placeholder="/assets/maps/clue.webp or https://..."
+            bind:value={castHandoutUrl}
+            class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-slate-100 focus:outline-none focus:border-indigo-500"
+          />
+        </label>
+
+        {#if castHandoutError}
+          <p class="text-[11px] text-rose-400 font-semibold">{castHandoutError}</p>
+        {/if}
+
+        <div class="flex items-center justify-end gap-2 pt-1">
+          <button
+            type="button"
+            onclick={() => (isCastHandoutOpen = false)}
+            class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 font-semibold"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            onclick={submitCastHandout}
+            class="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
+          >
+            Cast to Projector
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </header>

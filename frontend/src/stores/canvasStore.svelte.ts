@@ -14,6 +14,7 @@ import {
   MAX_STORE_ZOOM,
   MAX_PAN_OFFSET,
 } from '../lib/canvas/viewportMath';
+import { historyStore } from '../lib/stores/historyStore.svelte';
 
 
 export interface CanvasToken {
@@ -848,7 +849,68 @@ class CanvasStoreClass {
     }
   }
 
-  // ── Public Mutators ────────────────────────────────────────────────────────
+  // ── Public Mutators & Undo/Redo Ring Buffer Helpers ───────────────────────
+
+  private cloneSlice<T>(val: T): T {
+    try {
+      return structuredClone($state.snapshot(val)) as unknown as T;
+    } catch {
+      return JSON.parse(JSON.stringify(val)) as T;
+    }
+  }
+
+  private captureUndoPatch(): {
+    tokens: CanvasToken[];
+    walls: WallSegment[];
+    doors: DoorPrimitive[];
+    fogExplored: string[];
+    gridSize: number;
+    mapImageUrl: string;
+    mapWidth?: number;
+    mapHeight?: number;
+  } {
+    return {
+      tokens: this.cloneSlice(this.tokens),
+      walls: this.cloneSlice(this.walls),
+      doors: this.cloneSlice(this.doors),
+      fogExplored: [...this.fogExplored],
+      gridSize: this.gridSize,
+      mapImageUrl: this.mapImageUrl,
+      mapWidth: this.mapWidth,
+      mapHeight: this.mapHeight,
+    };
+  }
+
+  private applyUndoPatch(patch: ReturnType<CanvasStoreClass['captureUndoPatch']>) {
+    this.tokens = this.cloneSlice(patch.tokens);
+    this.walls = this.cloneSlice(patch.walls);
+    this.doors = this.cloneSlice(patch.doors);
+    this.fogExplored = [...patch.fogExplored];
+    this.gridSize = patch.gridSize;
+    this.mapImageUrl = patch.mapImageUrl;
+    this.mapWidth = patch.mapWidth ?? 0;
+    this.mapHeight = patch.mapHeight ?? 0;
+    if (this.activeTokenId && !this.tokens.some((t) => t.id === this.activeTokenId)) {
+      this.activeTokenId = null;
+    }
+    this.notifyTokensChanged();
+    this.broadcast('FULL_STATE_SYNC', this.getSnapshot());
+  }
+
+  private recordBattlematEdit(
+    label: string,
+    before: ReturnType<CanvasStoreClass['captureUndoPatch']>
+  ) {
+    if (historyStore.isApplyingHistory || this.isBroadcasting) return;
+    const after = this.captureUndoPatch();
+    historyStore.recordAction({
+      id: `bm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label,
+      timestamp: Date.now(),
+      undo: () => this.applyUndoPatch(before),
+      redo: () => this.applyUndoPatch(after),
+    });
+  }
 
   setTokens(newTokens: CanvasToken[]) {
     this.tokens = sanitizeTokenList(newTokens);
@@ -862,25 +924,34 @@ class CanvasStoreClass {
   addToken(token: CanvasToken) {
     const clean = sanitizeCanvasToken(token);
     if (!clean) return;
+    const before = this.captureUndoPatch();
     const exists = this.tokens.some((t) => t.id === clean.id);
     this.tokens = exists
       ? this.tokens.map((t) => (t.id === clean.id ? clean : t))
       : [...this.tokens, clean];
     this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
+    this.recordBattlematEdit(`Add Token: ${clean.name}`, before);
   }
 
   removeToken(id: string) {
+    const existing = this.tokens.find((t) => t.id === id);
+    if (!existing) return;
+    const before = this.captureUndoPatch();
     this.tokens = this.tokens.filter((t) => t.id !== id);
     if (this.activeTokenId === id) {
       this.activeTokenId = null;
     }
     this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
+    this.recordBattlematEdit(`Remove Token: ${existing.name}`, before);
   }
 
   moveToken(id: string, gx: number, gy: number) {
     if (!Number.isFinite(gx) || !Number.isFinite(gy)) return;
+    const target = this.tokens.find((t) => t.id === id);
+    if (!target || (target.x === gx && target.y === gy)) return;
+    const before = this.captureUndoPatch();
     this.tokens = this.tokens.map((t) => {
       if (t.id === id) {
         return { ...t, x: gx, y: gy };
@@ -893,9 +964,13 @@ class CanvasStoreClass {
 
     this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', $state.snapshot(this.tokens));
+    this.recordBattlematEdit(`Move Token: ${target.name}`, before);
   }
 
   updateToken(id: string, patch: Partial<CanvasToken>) {
+    const target = this.tokens.find((t) => t.id === id);
+    if (!target) return;
+    const before = this.captureUndoPatch();
     this.tokens = this.tokens.map((t) => {
       if (t.id !== id) return t;
       return sanitizeCanvasToken({ ...t, ...patch, id: t.id }) ?? t;
@@ -908,9 +983,13 @@ class CanvasStoreClass {
     }
     this.notifyTokensChanged();
     this.broadcast('TOKEN_UPDATE', cleanPatch);
+    this.recordBattlematEdit(`Update Token: ${target.name}`, before);
   }
 
   toggleTokenCondition(tokenId: string, condition: string) {
+    const target = this.tokens.find((t) => t.id === tokenId);
+    if (!target) return;
+    const before = this.captureUndoPatch();
     this.tokens = this.tokens.map((t) => {
       if (t.id === tokenId) {
         const hasCond = t.conditions.includes(condition);
@@ -923,6 +1002,7 @@ class CanvasStoreClass {
     });
     this.notifyTokensChanged();
     this.broadcast('TOKENS_SYNC', this.tokens);
+    this.recordBattlematEdit(`Toggle Condition (${condition})`, before);
   }
 
   setActiveToken(tokenId: string | null) {
@@ -984,9 +1064,11 @@ class CanvasStoreClass {
   }
 
   setWallsAndDoors(walls: WallSegment[], doors: DoorPrimitive[]) {
+    const before = this.captureUndoPatch();
     this.walls = walls;
     this.doors = doors;
     this.broadcast('WALLS_DOORS_SYNC', { walls, doors });
+    this.recordBattlematEdit('Update Walls & Doors', before);
   }
 
   /** Replaces the set of imported scene point-lights (UVTT torches, ambient emitters). */
@@ -997,6 +1079,7 @@ class CanvasStoreClass {
   toggleDoor(doorId: string) {
     const door = this.doors.find(d => d.id === doorId);
     if (!door) return;
+    const before = this.captureUndoPatch();
     const current = (door.portalState || (door.state ? door.state.toLowerCase() : 'closed')) as 'open' | 'closed' | 'locked';
     // Cycle: closed -> open -> locked -> closed (or if secret, closed -> open -> closed)
     let nextState: 'open' | 'closed' | 'locked' = 'open';
@@ -1015,9 +1098,11 @@ class CanvasStoreClass {
       portalState: nextState,
     } : d);
     this.broadcast('DOOR_TOGGLE', { id: doorId, state: nextDoorState, portalState: nextState });
+    this.recordBattlematEdit('Toggle Door', before);
   }
 
   setPortalState(doorId: string, state: 'open' | 'closed' | 'locked') {
+    const before = this.captureUndoPatch();
     const doorState = state.toUpperCase() as 'OPEN' | 'CLOSED' | 'LOCKED';
     this.doors = this.doors.map(d => d.id === doorId ? {
       ...d,
@@ -1025,6 +1110,7 @@ class CanvasStoreClass {
       portalState: state,
     } : d);
     this.broadcast('DOOR_TOGGLE', { id: doorId, state: doorState, portalState: state });
+    this.recordBattlematEdit(`Set Door ${state}`, before);
   }
 
   addAoeTemplate(template: SpellAoeTemplate) {
@@ -1066,24 +1152,35 @@ class CanvasStoreClass {
   }
 
   addWallSegment(wall: WallSegment) {
+    const before = this.captureUndoPatch();
     this.walls = [...this.walls, wall];
     this.broadcast('WALLS_DOORS_SYNC', { walls: this.walls, doors: this.doors });
+    this.recordBattlematEdit('Add Wall Segment', before);
   }
 
   addWallSegments(walls: WallSegment[]) {
+    if (walls.length === 0) return;
+    const before = this.captureUndoPatch();
     this.walls = [...this.walls, ...walls];
     this.broadcast('WALLS_DOORS_SYNC', { walls: this.walls, doors: this.doors });
+    this.recordBattlematEdit(`Add ${walls.length} Wall Segment(s)`, before);
   }
 
   clearWalls() {
+    if (this.walls.length === 0) return;
+    const before = this.captureUndoPatch();
     this.walls = [];
     this.broadcast('WALLS_DOORS_SYNC', { walls: [], doors: this.doors });
+    this.recordBattlematEdit('Clear Walls', before);
   }
 
   carveFog(cells: string[]) {
+    const before = this.captureUndoPatch();
     const next = Array.from(new Set([...this.fogExplored, ...cells]));
+    if (next.length === this.fogExplored.length) return;
     this.fogExplored = next;
     this.broadcast('FOG_EXPLORED_SYNC', this.fogExplored);
+    this.recordBattlematEdit('Reveal Fog', before);
   }
 
   revealFogAt(gx: number, gy: number) {
@@ -1092,16 +1189,24 @@ class CanvasStoreClass {
 
   concealFog(cells: string[]) {
     const cellSet = new Set(cells);
-    this.fogExplored = this.fogExplored.filter(c => !cellSet.has(c));
+    const next = this.fogExplored.filter(c => !cellSet.has(c));
+    if (next.length === this.fogExplored.length) return;
+    const before = this.captureUndoPatch();
+    this.fogExplored = next;
     this.broadcast('FOG_EXPLORED_SYNC', this.fogExplored);
+    this.recordBattlematEdit('Shroud Fog', before);
   }
 
   clearFog() {
+    if (this.fogExplored.length === 0) return;
+    const before = this.captureUndoPatch();
     this.fogExplored = [];
     this.broadcast('FOG_EXPLORED_SYNC', []);
+    this.recordBattlematEdit('Reset Fog', before);
   }
 
   revealAllFog(widthCells = 40, heightCells = 30) {
+    const before = this.captureUndoPatch();
     const allCells: string[] = [];
     for (let x = 0; x < widthCells; x++) {
       for (let y = 0; y < heightCells; y++) {
@@ -1110,6 +1215,7 @@ class CanvasStoreClass {
     }
     this.fogExplored = allCells;
     this.broadcast('FOG_EXPLORED_SYNC', this.fogExplored);
+    this.recordBattlematEdit('Reveal All Fog', before);
   }
 
   setBackgroundTexture(
@@ -1117,6 +1223,7 @@ class CanvasStoreClass {
     gridCols?: number,
     gridRows?: number
   ) {
+    const before = this.captureUndoPatch();
     if (typeof texture === 'string') {
       this.mapImageUrl = texture;
     } else {
@@ -1137,12 +1244,17 @@ class CanvasStoreClass {
       mapHeight: this.mapHeight,
       gridSize: this.gridSize
     });
+    this.recordBattlematEdit('Change Map Texture', before);
   }
 
   setGridSize(size: number) {
     if (!Number.isFinite(size)) return;
-    this.gridSize = Math.max(10, Math.min(400, size));
+    const clamped = Math.max(10, Math.min(400, size));
+    if (clamped === this.gridSize) return;
+    const before = this.captureUndoPatch();
+    this.gridSize = clamped;
     this.broadcast('FULL_STATE_SYNC', { gridSize: this.gridSize });
+    this.recordBattlematEdit(`Set Grid Size (${clamped}px)`, before);
   }
 
   setGridColor(color: string) {

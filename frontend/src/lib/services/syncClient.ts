@@ -134,8 +134,8 @@ class SyncClient {
               );
             }
           }
-        } catch {
-          // ignore non-JSON messages
+        } catch (err) {
+          console.warn('[SyncClient] Ignored non-JSON WebSocket frame:', err);
         }
       };
 
@@ -231,8 +231,8 @@ class SyncClient {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
         this.ws.send(JSON.stringify({ event, payload }));
-      } catch {
-        // buffer or ignore
+      } catch (err) {
+        console.warn('[SyncClient] Failed sending WebSocket payload:', err);
       }
     }
   }
@@ -247,8 +247,8 @@ class SyncClient {
     if (this.ws) {
       try {
         this.ws.close();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[SyncClient] Error closing WebSocket:', err);
       }
       this.ws = null;
     }

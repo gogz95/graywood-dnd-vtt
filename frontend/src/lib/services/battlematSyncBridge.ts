@@ -132,8 +132,8 @@ export function resetSyncBridgeForTest(): void {
   if (broadcastChannel) {
     try {
       broadcastChannel.close();
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[battlematSyncBridge] Failed closing BroadcastChannel during reset:', err);
     }
     broadcastChannel = null;
   }
@@ -158,15 +158,15 @@ export function broadcastBattlematUpdate(message: SyncMessage) {
     } catch {
       try {
         ch.close();
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[battlematSyncBridge] Failed closing stale channel:', err);
       }
       broadcastChannel = null;
       ch = ensureChannel();
       try {
         ch?.postMessage(envelope);
-      } catch {
-        // ignore postMessage failure
+      } catch (err) {
+        console.warn('[battlematSyncBridge] BroadcastChannel postMessage failed:', err);
       }
     }
   }
@@ -210,8 +210,8 @@ export function cleanupDmSyncListener() {
   if (broadcastChannel && dmMessageListener) {
     try {
       broadcastChannel.removeEventListener('message', dmMessageListener);
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[battlematSyncBridge] Failed removing DM sync listener:', err);
     }
   }
   dmMessageListener = null;
@@ -225,8 +225,8 @@ export function initProjectorSyncListener(onUpdate: (msg: SyncMessage) => void) 
     if (!shouldAcceptSyncMessage(raw, filterState, true)) return;
     try {
       onUpdate(raw);
-    } catch {
-      // isolate subscriber errors
+    } catch (err) {
+      console.warn('[battlematSyncBridge] Projector subscriber callback threw:', err);
     }
   };
 
@@ -260,8 +260,8 @@ export function initProjectorSyncListener(onUpdate: (msg: SyncMessage) => void) 
     if (ch) {
       try {
         ch.removeEventListener('message', bcListener);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[battlematSyncBridge] Failed removing projector listener:', err);
       }
     }
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {

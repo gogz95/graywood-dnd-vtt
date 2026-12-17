@@ -5,7 +5,6 @@
 // 3. universalIngestionEngine.dispatchCategorizedEntities: offline backoff stops after first failure
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest';
-import { get } from 'svelte/store';
 import {
   isBackendInCooldown,
   recordBackendFailure,
@@ -84,7 +83,7 @@ describe('Phase B Companion & Store Safety Migration', () => {
       const ok = await claimCharacter('char-1', '1234');
       expect(ok).toBe(false);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(get(claimErrorStore)).toBe('Server unreachable');
+      expect(claimErrorStore.current).toBe('Server unreachable');
     });
 
     it('reports Invalid 4-digit PIN when server rejects credentials and survives QuotaExceededError on success', async () => {
@@ -99,7 +98,7 @@ describe('Phase B Companion & Store Safety Migration', () => {
 
       const badOk = await claimCharacter('char-1', '9999');
       expect(badOk).toBe(false);
-      expect(get(claimErrorStore)).toBe('Invalid 4-digit PIN for selected character');
+      expect(claimErrorStore.current).toBe('Invalid 4-digit PIN for selected character');
 
       // QuotaExceededError during credential save must not crash claimCharacter
       vi.stubGlobal('localStorage', {
@@ -137,7 +136,7 @@ describe('Phase B Companion & Store Safety Migration', () => {
 
       const ok = await claimCharacter('char-1', '1234');
       expect(ok).toBe(true);
-      expect(get(characterStore)?.id).toBe('char-1');
+      expect(characterStore.current?.id).toBe('char-1');
       expect(warnSpy).toHaveBeenCalled();
     });
   });

@@ -233,8 +233,8 @@ export class PluginRegistry {
     );
     try {
       safeStorageSetItem(STORAGE_KEY, JSON.stringify(knownEnabled));
-    } catch {
-      // Ignore storage errors
+    } catch (err) {
+      console.warn('[PluginRegistry] Failed persisting enabled addon IDs:', err);
     }
   }
 
@@ -359,8 +359,8 @@ export class PluginRegistry {
     for (const fn of Array.from(set)) {
       try {
         fn();
-      } catch {
-        // ignore cleanup error
+      } catch (err) {
+        console.warn(`[PluginRegistry] Error disposing addon "${pluginId}":`, err);
       }
     }
     set.clear();
@@ -384,8 +384,8 @@ export class PluginRegistry {
         if (!fullKey) return;
         try {
           safeStorageSetItem(fullKey, JSON.stringify(value));
-        } catch {
-          // ignore serialization/quota errors
+        } catch (err) {
+          console.warn(`[PluginRegistry] Failed persisting addon key "${fullKey}":`, err);
         }
       },
       delete: (key: string): void => {

@@ -1030,7 +1030,8 @@ pub async fn ingest_pdf(
     };
 
     let compile_result = compile_sourcebook_streaming(app, &workspace_root, &file_rel_path).await?;
-    let tables = crate::services::table_extractor::extract_tables_from_pdf(&workspace_root, &file_rel_path)?;
+    let tables =
+        crate::services::table_extractor::extract_tables_from_pdf(&workspace_root, &file_rel_path)?;
 
     let mut monsters_count = 0;
     let mut spells_count = 0;
@@ -1193,7 +1194,8 @@ pub async fn get_hydrated_entities(
         });
     }
 
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open index.sqlite: {}", e))?;
+    let conn =
+        Connection::open(&db_path).map_err(|e| format!("Failed to open index.sqlite: {}", e))?;
 
     let mut stmt = conn
         .prepare("SELECT id, type, name, is_activated, provenance, data FROM entities")
@@ -1223,7 +1225,6 @@ pub async fn get_hydrated_entities(
             })
         })
         .map_err(|e| format!("Query map failed: {}", e))?;
-
 
     let mut entities = Vec::new();
     for e in entity_rows.flatten() {
@@ -1264,7 +1265,8 @@ pub async fn seed_compendium_baseline(
         let _ = workspace_manager::initialize_workspace(&workspace_root);
     }
 
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open index.sqlite: {}", e))?;
+    let conn =
+        Connection::open(&db_path).map_err(|e| format!("Failed to open index.sqlite: {}", e))?;
     let cache_tokens_dir = workspace_root.join(".graywood/cache/tokens");
 
     let blueprints = crate::services::blueprint_catalog::get_blueprint_catalog();
@@ -1273,7 +1275,8 @@ pub async fn seed_compendium_baseline(
     let mut items_count = 0;
 
     for bp in blueprints {
-        let _ = crate::services::pdf_compiler::generate_circular_token_webp(bp.id, &cache_tokens_dir);
+        let _ =
+            crate::services::pdf_compiler::generate_circular_token_webp(bp.id, &cache_tokens_dir);
 
         let provenance = serde_json::json!({
             "source": "5e SRD 5.1",
@@ -1348,9 +1351,18 @@ pub async fn sync_party_rest_recovery(
                     actor.get("id").and_then(|v| v.as_str()),
                     actor.get("name").and_then(|v| v.as_str()),
                 ) {
-                    let actor_type = actor.get("type").and_then(|v| v.as_str()).unwrap_or("actor");
-                    let data = actor.get("mechanics").cloned().unwrap_or_else(|| actor.clone());
-                    let prov = actor.get("provenance").cloned().unwrap_or(serde_json::json!({ "source": "party_recovery" }));
+                    let actor_type = actor
+                        .get("type")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("actor");
+                    let data = actor
+                        .get("mechanics")
+                        .cloned()
+                        .unwrap_or_else(|| actor.clone());
+                    let prov = actor
+                        .get("provenance")
+                        .cloned()
+                        .unwrap_or(serde_json::json!({ "source": "party_recovery" }));
                     let data_str = serde_json::to_string(&data).unwrap_or_default();
                     let prov_str = serde_json::to_string(&prov).unwrap_or_default();
 
@@ -1370,15 +1382,21 @@ pub async fn sync_party_rest_recovery(
         let conn = state.db.lock().await;
         for actor in &payload.updated_actors {
             if let Some(id) = actor.get("id").and_then(|v| v.as_str()) {
-                let current_hp = actor.get("current_hp")
+                let current_hp = actor
+                    .get("current_hp")
                     .or_else(|| actor.get("hpCurrent"))
                     .or_else(|| actor.get("mechanics").and_then(|m| m.get("hp")))
                     .and_then(|v| v.as_i64())
                     .map(|v| v as i32);
 
-                let hd_current = actor.get("hit_dice_current")
+                let hd_current = actor
+                    .get("hit_dice_current")
                     .or_else(|| actor.get("hitDiceCurrent"))
-                    .or_else(|| actor.get("mechanics").and_then(|m| m.get("hit_dice_current")))
+                    .or_else(|| {
+                        actor
+                            .get("mechanics")
+                            .and_then(|m| m.get("hit_dice_current"))
+                    })
                     .and_then(|v| v.as_i64())
                     .map(|v| v as i32);
 
@@ -1395,11 +1413,13 @@ pub async fn sync_party_rest_recovery(
                         );
                     }
 
-                    let _ = state.ws_sender.send(crate::server::routes::ws::WsEvent::HpUpdate {
-                        character_id: id.to_string(),
-                        current_hp: hp,
-                        temp_hp: 0,
-                    });
+                    let _ = state
+                        .ws_sender
+                        .send(crate::server::routes::ws::WsEvent::HpUpdate {
+                            character_id: id.to_string(),
+                            current_hp: hp,
+                            temp_hp: 0,
+                        });
                 }
             }
         }
@@ -1407,9 +1427,11 @@ pub async fn sync_party_rest_recovery(
 
     // Broadcast PARTY_STATE_UPDATED event over WebSocket
     let count = payload.updated_actors.len();
-    let _ = state.ws_sender.send(crate::server::routes::ws::WsEvent::PartyStateUpdated {
-        updated_actors: payload.updated_actors,
-    });
+    let _ = state
+        .ws_sender
+        .send(crate::server::routes::ws::WsEvent::PartyStateUpdated {
+            updated_actors: payload.updated_actors,
+        });
 
     Ok(count)
 }
@@ -1417,14 +1439,22 @@ pub async fn sync_party_rest_recovery(
 /// Crawls a directory of PDF sourcebooks, decompresses FlateDecode content streams,
 /// caches text and TOC in the workspace SQLite database, and returns indexed metadata.
 #[tauri::command]
-pub async fn crawl_sourcebooks(dir_path: String) -> Result<Vec<crate::sourcebook::SourcebookMeta>, String> {
+pub async fn crawl_sourcebooks(
+    dir_path: String,
+) -> Result<Vec<crate::sourcebook::SourcebookMeta>, String> {
     let workspace_path = crate::services::workspace_manager::get_active_workspace_path()
-        .ok_or_else(|| "No active workspace loaded. Initialize or open a campaign workspace first.".to_string())?;
+        .ok_or_else(|| {
+            "No active workspace loaded. Initialize or open a campaign workspace first.".to_string()
+        })?;
 
     let db_path = workspace_path.join(".graywood").join("index.sqlite");
-    let thumbnails_dir = workspace_path.join(".graywood").join("cache").join("thumbnails");
+    let thumbnails_dir = workspace_path
+        .join(".graywood")
+        .join("cache")
+        .join("thumbnails");
 
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
+    let conn =
+        Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
     crate::sourcebook::crawl_sourcebooks_directory(&conn, &dir_path, &thumbnails_dir)
 }
 
@@ -1435,7 +1465,8 @@ pub async fn get_pdf_page_image(sourcebook_id: String, page_num: u32) -> Result<
         .ok_or_else(|| "No active workspace loaded.".to_string())?;
 
     let db_path = workspace_path.join(".graywood").join("index.sqlite");
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
+    let conn =
+        Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
     crate::sourcebook::ensure_sourcebook_schema(&conn)?;
 
     let mut file_path = String::new();
@@ -1443,13 +1474,18 @@ pub async fn get_pdf_page_image(sourcebook_id: String, page_num: u32) -> Result<
         .prepare("SELECT file_path FROM sourcebooks WHERE id = ?1 LIMIT 1")
         .map_err(|e| e.to_string())?;
 
-    let mut rows = stmt.query(params![sourcebook_id]).map_err(|e| e.to_string())?;
+    let mut rows = stmt
+        .query(params![sourcebook_id])
+        .map_err(|e| e.to_string())?;
     if let Some(row) = rows.next().map_err(|e| e.to_string())? {
         file_path = row.get(0).unwrap_or_default();
     }
 
     if file_path.is_empty() {
-        return Err(format!("Sourcebook '{}' not found in database", sourcebook_id));
+        return Err(format!(
+            "Sourcebook '{}' not found in database",
+            sourcebook_id
+        ));
     }
 
     let pdf_path = Path::new(&file_path);
@@ -1458,8 +1494,8 @@ pub async fn get_pdf_page_image(sourcebook_id: String, page_num: u32) -> Result<
     }
 
     // Return the PDF document bytes so the client viewer or pdfjs worker can render the exact page
-    let mut file = std::fs::File::open(pdf_path)
-        .map_err(|e| format!("Failed to open PDF file: {}", e))?;
+    let mut file =
+        std::fs::File::open(pdf_path).map_err(|e| format!("Failed to open PDF file: {}", e))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|e| format!("Failed to read PDF bytes: {}", e))?;
@@ -1479,8 +1515,8 @@ pub async fn get_provenance_snippet(
         .ok_or_else(|| "No active workspace loaded.".to_string())?;
 
     let db_path = workspace_path.join(".graywood").join("index.sqlite");
-    let conn = Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
+    let conn =
+        Connection::open(&db_path).map_err(|e| format!("Failed to open workspace db: {}", e))?;
 
     crate::sourcebook::get_provenance_snippet_from_db(&conn, &sourcebook_id, page_num, &term)
 }
-

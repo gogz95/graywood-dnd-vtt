@@ -1,7 +1,13 @@
 // frontend/src/lib/stores/historyStore.svelte.ts
 // Deterministic Combat & Tactical Action Undo/Redo Time Machine
 
-import { sendWsEvent } from '../../stores/websocketStore';
+import { UndoRedoRingBuffer } from '../utils/undoRedoRingBuffer';
+
+function emitHistoryWs(type: 'HISTORY_UNDO' | 'HISTORY_REDO', payload: Record<string, unknown>) {
+  void import('../../stores/websocketStore').then(({ sendWsEvent }) => {
+    sendWsEvent(type, payload);
+  });
+}
 
 export interface GameActionCommand {
   id: string;
@@ -13,9 +19,17 @@ export interface GameActionCommand {
 }
 
 export class HistoryStore {
+  readonly maxHistory = 50;
+  private readonly ring = new UndoRedoRingBuffer<GameActionCommand>(50);
   undoStack = $state<GameActionCommand[]>([]);
   redoStack = $state<GameActionCommand[]>([]);
-  readonly maxHistory = 50;
+  canUndo = $derived(this.undoStack.length > 0);
+  canRedo = $derived(this.redoStack.length > 0);
+  undoCount = $derived(this.undoStack.length);
+  redoCount = $derived(this.redoStack.length);
+  lastUndoLabel = $derived(this.undoStack[0]?.label ?? null);
+  lastRedoLabel = $derived(this.redoStack[0]?.label ?? null);
+  public isApplyingHistory = false;
   private isListening = false;
 
   constructor() {
@@ -24,21 +38,27 @@ export class HistoryStore {
     }
   }
 
+  private syncStacks(): void {
+    this.undoStack = this.ring.toUndoArray();
+    this.redoStack = this.ring.toRedoArray();
+  }
+
   public recordAction(cmd: GameActionCommand): void {
-    this.undoStack = [cmd, ...this.undoStack].slice(0, this.maxHistory);
-    this.redoStack = [];
+    if (this.isApplyingHistory) return;
+    this.ring.push(cmd);
+    this.syncStacks();
   }
 
   public undo(): boolean {
-    if (this.undoStack.length === 0) return false;
-    const [cmd, ...rest] = this.undoStack;
-    this.undoStack = rest;
+    const cmd = this.ring.undo();
+    if (!cmd) return false;
 
+    this.isApplyingHistory = true;
     try {
       cmd.undo();
-      this.redoStack = [cmd, ...this.redoStack].slice(0, this.maxHistory);
+      this.syncStacks();
 
-      sendWsEvent('HISTORY_UNDO', {
+      emitHistoryWs('HISTORY_UNDO', {
         actionId: cmd.id,
         label: cmd.label,
         timestamp: Date.now(),
@@ -46,35 +66,43 @@ export class HistoryStore {
       });
       return true;
     } catch (err) {
+      this.ring.redo();
+      this.syncStacks();
       console.error(`[HistoryStore] Failed to undo "${cmd.label}":`, err);
       return false;
+    } finally {
+      this.isApplyingHistory = false;
     }
   }
 
   public redo(): boolean {
-    if (this.redoStack.length === 0) return false;
-    const [cmd, ...rest] = this.redoStack;
-    this.redoStack = rest;
+    const cmd = this.ring.redo();
+    if (!cmd) return false;
 
+    this.isApplyingHistory = true;
     try {
       cmd.redo();
-      this.undoStack = [cmd, ...this.undoStack].slice(0, this.maxHistory);
+      this.syncStacks();
 
-      sendWsEvent('HISTORY_REDO', {
+      emitHistoryWs('HISTORY_REDO', {
         actionId: cmd.id,
         label: cmd.label,
         timestamp: Date.now()
       });
       return true;
     } catch (err) {
+      this.ring.undo();
+      this.syncStacks();
       console.error(`[HistoryStore] Failed to redo "${cmd.label}":`, err);
       return false;
+    } finally {
+      this.isApplyingHistory = false;
     }
   }
 
   public clear(): void {
-    this.undoStack = [];
-    this.redoStack = [];
+    this.ring.clear();
+    this.syncStacks();
   }
 
   public attachKeyboardListener(): () => void {
@@ -93,10 +121,16 @@ export class HistoryStore {
         return;
       }
 
-      // Check if on DM Controller view (not on spectator display)
+      // Only trigger on DM Controller view (skip display/projector/companion views)
       const path = window.location.pathname.toLowerCase();
       const search = window.location.search.toLowerCase();
-      if (path.startsWith('/display') || search.includes('mode=display')) {
+      if (
+        path.startsWith('/display') ||
+        path.startsWith('/projector') ||
+        path.startsWith('/play') ||
+        path.startsWith('/mobile') ||
+        search.includes('mode=display')
+      ) {
         return;
       }
 

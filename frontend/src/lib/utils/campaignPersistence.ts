@@ -1,7 +1,16 @@
 // campaignPersistence.ts — Persistent disk bundle utility for 5e VTT campaign states
 // Exports and imports unified campaign bundles supporting both Tauri native OS files and browser downloads.
 
-import { safeStorageGetItem, safeStorageSetItem } from './safeStorage';
+import {
+  readVersionedStorage,
+  safeStorageGetItem,
+  safeStorageSetItem,
+  writeVersionedStorage,
+} from './safeStorage';
+import {
+  canvasStore,
+  CANVAS_STATE_SCHEMA_VERSION,
+} from '../../stores/canvasStore.svelte';
 
 export interface CampaignMetadata {
   campaignName: string;
@@ -12,9 +21,27 @@ export interface CampaignMetadata {
 
 export interface BattleMatState {
   mapImageUrl?: string;
+  mapWidth?: number;
+  mapHeight?: number;
   gridSize?: number;
   gridOpacity?: number;
+  gridColor?: string;
   gridSnap?: boolean;
+  tokens?: unknown[];
+  walls?: unknown[];
+  doors?: unknown[];
+  cityMap?: unknown;
+  fogExplored?: string[];
+  dmViewport?: unknown;
+  projectorViewport?: unknown;
+  aoeTemplates?: unknown[];
+  ruler?: unknown;
+  dynamicLightingEnabled?: boolean;
+  wallVisibilityEnabled?: boolean;
+  effects?: unknown[];
+  overheadTiles?: unknown[];
+  triggerZones?: unknown[];
+  addonState?: Record<string, unknown>;
 }
 
 export interface AiSubsystemState {
@@ -65,6 +92,7 @@ export const K_LAST_SAVED        = 'vtt_last_saved_timestamp';
 export const K_AUTOSAVE_DATA     = 'vtt_campaign_autosave';
 export const K_LAST_AUTOSAVE     = 'vtt_last_autosave_timestamp';
 export const K_AUTOSAVE_INTERVAL = 'vtt_autosave_interval'; // in minutes: 0, 5, 15, 30
+export const K_BATTLEMAT_STATE   = 'vtt_battlemat_state';
 
 function isTauriEnvironment(): boolean {
   return typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
@@ -85,6 +113,28 @@ function safeJsonParse<T>(raw: string | null, fallback: T): T {
 export function buildCampaignBundle(): CampaignBundle {
   const campaignName = localStorage.getItem(K_CAMPAIGN_NAME) || 'My 5e Campaign';
 
+  const persistedBattlemat = readVersionedStorage<Record<string, unknown>>(K_BATTLEMAT_STATE, {
+    schemaVersion: CANVAS_STATE_SCHEMA_VERSION,
+    fallback: () => ({}),
+    parse: (raw) =>
+      raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : {},
+  }).value;
+
+  const hasCanonicalBattlemat = Object.keys(persistedBattlemat).length > 0;
+  const battlemat: BattleMatState = hasCanonicalBattlemat
+    ? {
+        ...(persistedBattlemat as BattleMatState),
+        gridSnap: localStorage.getItem('vtt_battlemat_grid_snap') !== 'false',
+      }
+    : {
+        mapImageUrl: localStorage.getItem('vtt_battlemat_map_url') || '',
+        gridSize: Number(localStorage.getItem('vtt_battlemat_grid_size') || 60),
+        gridOpacity: Number(localStorage.getItem('vtt_battlemat_grid_opacity') || 0.35),
+        gridSnap: localStorage.getItem('vtt_battlemat_grid_snap') !== 'false',
+      };
+
   return {
     metadata: {
       campaignName,
@@ -96,12 +146,7 @@ export function buildCampaignBundle(): CampaignBundle {
     encounters: safeJsonParse<Record<string, unknown>>(localStorage.getItem(K_ENCOUNTERS), {}),
     calendar: safeJsonParse<unknown>(localStorage.getItem(K_CALENDAR_CONFIG), null),
     compendium: safeJsonParse<unknown[]>(localStorage.getItem(K_COMPENDIUM_DATA), []),
-    battlemat: {
-      mapImageUrl: localStorage.getItem('vtt_battlemat_map_url') || '',
-      gridSize: Number(localStorage.getItem('vtt_battlemat_grid_size') || 60),
-      gridOpacity: Number(localStorage.getItem('vtt_battlemat_grid_opacity') || 0.35),
-      gridSnap: localStorage.getItem('vtt_battlemat_grid_snap') !== 'false',
-    },
+    battlemat,
     ai: {
       archivistChat: safeJsonParse<unknown[]>(localStorage.getItem(K_ARCHIVIST_CHAT), []),
       archivistKb: safeJsonParse<unknown[]>(localStorage.getItem(K_ARCHIVIST_KB), []),
@@ -257,14 +302,54 @@ export function restoreCampaignBundle(bundle: CampaignBundle): { success: boolea
       }
     }
 
-    // 8. Battle Mat Map
-    if (bundle.battlemat?.mapImageUrl) {
-      localStorage.setItem('vtt_battlemat_map_url', bundle.battlemat.mapImageUrl);
-      window.dispatchEvent(new CustomEvent('vtt:load-battle-map', { detail: { url: bundle.battlemat.mapImageUrl } }));
+    // 8. Battle Mat Map (canonical vtt_battlemat_state + canvasStore hydration)
+    if (bundle.battlemat) {
+      const bm = bundle.battlemat;
+      const battlematSnapshot: Record<string, unknown> = {
+        ...(Array.isArray(bm.tokens) ? { tokens: bm.tokens } : {}),
+        ...(Array.isArray(bm.walls) ? { walls: bm.walls } : {}),
+        ...(Array.isArray(bm.doors) ? { doors: bm.doors } : {}),
+        ...(bm.cityMap !== undefined ? { cityMap: bm.cityMap } : {}),
+        ...(typeof bm.mapImageUrl === 'string' ? { mapImageUrl: bm.mapImageUrl } : {}),
+        ...(typeof bm.mapWidth === 'number' ? { mapWidth: bm.mapWidth } : {}),
+        ...(typeof bm.mapHeight === 'number' ? { mapHeight: bm.mapHeight } : {}),
+        ...(typeof bm.gridSize === 'number' ? { gridSize: bm.gridSize } : {}),
+        ...(typeof bm.gridOpacity === 'number' ? { gridOpacity: bm.gridOpacity } : {}),
+        ...(typeof bm.gridColor === 'string' ? { gridColor: bm.gridColor } : {}),
+        ...(Array.isArray(bm.fogExplored) ? { fogExplored: bm.fogExplored } : {}),
+        ...(bm.dmViewport !== undefined ? { dmViewport: bm.dmViewport } : {}),
+        ...(bm.projectorViewport !== undefined ? { projectorViewport: bm.projectorViewport } : {}),
+        ...(Array.isArray(bm.aoeTemplates) ? { aoeTemplates: bm.aoeTemplates } : {}),
+        ...(bm.ruler !== undefined ? { ruler: bm.ruler } : {}),
+        ...(typeof bm.dynamicLightingEnabled === 'boolean'
+          ? { dynamicLightingEnabled: bm.dynamicLightingEnabled }
+          : {}),
+        ...(typeof bm.wallVisibilityEnabled === 'boolean'
+          ? { wallVisibilityEnabled: bm.wallVisibilityEnabled }
+          : {}),
+        ...(Array.isArray(bm.effects) ? { effects: bm.effects } : {}),
+        ...(Array.isArray(bm.overheadTiles) ? { overheadTiles: bm.overheadTiles } : {}),
+        ...(Array.isArray(bm.triggerZones) ? { triggerZones: bm.triggerZones } : {}),
+        ...(bm.addonState && typeof bm.addonState === 'object' ? { addonState: bm.addonState } : {}),
+      };
+      writeVersionedStorage(K_BATTLEMAT_STATE, CANVAS_STATE_SCHEMA_VERSION, battlematSnapshot);
+      canvasStore.reloadFromStorage();
+
+      if (bm.gridSnap !== undefined) {
+        localStorage.setItem('vtt_battlemat_grid_snap', String(Boolean(bm.gridSnap)));
+      }
+      if (bm.mapImageUrl) {
+        localStorage.setItem('vtt_battlemat_map_url', bm.mapImageUrl);
+        if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+          window.dispatchEvent(new CustomEvent('vtt:load-battle-map', { detail: { url: bm.mapImageUrl } }));
+        }
+      }
     }
 
     // Notify all components of atomic update
-    window.dispatchEvent(new CustomEvent('vtt:campaign-loaded', { detail: { bundle } }));
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('vtt:campaign-loaded', { detail: { bundle } }));
+    }
 
     return { success: true };
   } catch (err) {

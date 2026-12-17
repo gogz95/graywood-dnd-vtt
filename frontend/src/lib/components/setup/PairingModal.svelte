@@ -4,6 +4,9 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { generateQrCodeSvg } from '$lib/utils/qrcode';
+  import { apiFetch } from '$lib/network/backendHealth';
+  import { campaignStore } from '$lib/stores/campaignStore.svelte';
+  import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
 
   let {
     isOpen = $bindable(false),
@@ -25,6 +28,9 @@
   let fetchError = $state<string | null>(null);
   let copiedUrl = $state(false);
   let copiedPin = $state(false);
+  let customPinInput = $state('');
+  let pinStatusMsg = $state<string | null>(null);
+  let isSavingPin = $state(false);
 
   // Derived connection URL and QR code
   let connectionUrl = $derived(
@@ -34,40 +40,96 @@
 
   let qrCodeSvg = $derived(connectionUrl ? generateQrCodeSvg(connectionUrl, 220) : '');
 
+  function buildFallbackNetworkInfo(pinOverride?: string): CompanionNetworkInfo {
+    const port = typeof window !== 'undefined' && window.location.port ? window.location.port : '4242';
+    const rawHost = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
+    const host = rawHost === 'localhost' ? '127.0.0.1' : rawHost;
+    const storedPin = safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '1337';
+    const pin = pinOverride || storedPin;
+    const parsedPort = Number(port) || 4242;
+    return {
+      host_ip: host,
+      port: parsedPort,
+      active_pin: pin,
+      connection_url: `http://${host}:${parsedPort}/mobile?pin=${pin}`
+    };
+  }
+
   export async function fetchNetworkInfo() {
     isLoading = true;
     fetchError = null;
 
     try {
-      // Probe backend network-info endpoint via relative URL
-      const res = await fetch('/api/companion/network-info', {
+      const res = await apiFetch('/api/companion/network-info', {
         signal: AbortSignal.timeout(3000)
       });
 
       if (res && res.ok) {
         networkInfo = await res.json();
+        if (networkInfo?.active_pin) {
+          safeStorageSetItem('vtt_active_pin', networkInfo.active_pin);
+          campaignStore.masterPin = networkInfo.active_pin;
+        }
       } else {
-        const port = typeof window !== 'undefined' && window.location.port ? window.location.port : '4242';
-        const host = typeof window !== 'undefined' && window.location.hostname ? window.location.hostname : '127.0.0.1';
-        // Fallback default
-        networkInfo = {
-          host_ip: host === 'localhost' ? '127.0.0.1' : host,
-          port: Number(port) || 4242,
-          active_pin: '1337',
-          connection_url: `http://${host === 'localhost' ? '127.0.0.1' : host}:${port}/mobile?pin=1337`
-        };
+        networkInfo = buildFallbackNetworkInfo();
       }
     } catch (e: any) {
       fetchError = e?.message || 'Failed to detect host LAN IP';
-      const host = typeof window !== 'undefined' ? window.location.hostname : '127.0.0.1';
-      networkInfo = {
-        host_ip: host,
-        port: 4242,
-        active_pin: '1337',
-        connection_url: `http://${host}:4242/mobile?pin=1337`
-      };
+      networkInfo = buildFallbackNetworkInfo();
     } finally {
+      if (networkInfo?.active_pin) {
+        customPinInput = networkInfo.active_pin;
+      }
       isLoading = false;
+    }
+  }
+
+  function generateRandomPin(): string {
+    if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
+      const buf = new Uint32Array(1);
+      crypto.getRandomValues(buf);
+      return String(1000 + (buf[0] % 9000));
+    }
+    return String(1000 + Math.floor(Math.random() * 9000));
+  }
+
+  export async function applyPinUpdate(nextPin: string): Promise<boolean> {
+    const trimmed = nextPin.trim();
+    if (!/^\d{4}$/.test(trimmed)) {
+      pinStatusMsg = 'PIN must be exactly 4 digits.';
+      return false;
+    }
+    isSavingPin = true;
+    pinStatusMsg = null;
+
+    safeStorageSetItem('vtt_active_pin', trimmed);
+    campaignStore.masterPin = trimmed;
+
+    const current = networkInfo ?? buildFallbackNetworkInfo(trimmed);
+    networkInfo = {
+      ...current,
+      active_pin: trimmed,
+      connection_url: `http://${current.host_ip}:${current.port}/mobile?pin=${trimmed}`
+    };
+    customPinInput = trimmed;
+
+    try {
+      const res = await apiFetch('/api/companion/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: trimmed })
+      });
+      if (res && !res.ok) {
+        pinStatusMsg = 'Updated local table PIN (backend rejected update).';
+        return false;
+      }
+      pinStatusMsg = res ? `Active PIN updated to ${trimmed}` : `Local PIN updated to ${trimmed}`;
+      return true;
+    } catch {
+      pinStatusMsg = `Local PIN updated to ${trimmed}`;
+      return true;
+    } finally {
+      isSavingPin = false;
     }
   }
 
@@ -173,26 +235,65 @@
           {/if}
         </div>
 
-        <!-- Master PIN Display & Copy -->
-        <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 flex items-center justify-between">
-          <div>
-            <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              Master Table PIN
+        <!-- Master PIN Display, Rotation & Copy -->
+        <div class="bg-slate-950/80 border border-slate-800/80 rounded-xl p-3.5 space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">
+                Master Table PIN
+              </div>
+              <div
+                data-testid="active-table-pin"
+                class="text-2xl font-mono font-black text-indigo-400 tracking-widest mt-0.5"
+              >
+                {networkInfo?.active_pin || '••••'}
+              </div>
             </div>
-            <div class="text-2xl font-mono font-black text-indigo-400 tracking-widest mt-0.5">
-              {networkInfo?.active_pin || '••••'}
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                onclick={() => applyPinUpdate(generateRandomPin())}
+                disabled={isSavingPin}
+                class="px-2.5 py-1.5 rounded-lg text-xs font-bold border bg-slate-900 hover:bg-slate-800 text-amber-300 border-amber-700/60 transition-all disabled:opacity-50"
+                title="Generate random 4-digit PIN"
+              >
+                Rotate PIN
+              </button>
+              <button
+                type="button"
+                onclick={copyPin}
+                class="px-3 py-1.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 {copiedPin
+                  ? 'bg-emerald-950/80 text-emerald-300 border-emerald-600'
+                  : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'}"
+              >
+                <span>{copiedPin ? '✓' : '📋'}</span>
+                <span>{copiedPin ? 'Copied' : 'Copy PIN'}</span>
+              </button>
             </div>
           </div>
-          <button
-            type="button"
-            onclick={copyPin}
-            class="px-3 py-1.5 rounded-lg text-xs font-bold border transition-all flex items-center gap-1.5 {copiedPin
-              ? 'bg-emerald-950/80 text-emerald-300 border-emerald-600'
-              : 'bg-slate-900 hover:bg-slate-800 text-slate-200 border-slate-700'}"
-          >
-            <span>{copiedPin ? '✓' : '📋'}</span>
-            <span>{copiedPin ? 'Copied' : 'Copy PIN'}</span>
-          </button>
+
+          <div class="flex items-center gap-2 pt-2 border-t border-slate-800/70">
+            <input
+              type="text"
+              inputmode="numeric"
+              maxlength="4"
+              aria-label="Custom 4-digit Table PIN"
+              bind:value={customPinInput}
+              placeholder="4-digit PIN"
+              class="w-28 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-slate-200 focus:outline-none focus:border-indigo-500"
+            />
+            <button
+              type="button"
+              onclick={() => applyPinUpdate(customPinInput)}
+              disabled={isSavingPin}
+              class="px-3 py-1 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors disabled:opacity-50"
+            >
+              Apply PIN
+            </button>
+            {#if pinStatusMsg}
+              <span class="text-[11px] text-emerald-300 truncate">{pinStatusMsg}</span>
+            {/if}
+          </div>
         </div>
 
         <!-- Direct Connection URL Fallback -->

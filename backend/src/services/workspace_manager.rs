@@ -258,11 +258,7 @@ pub fn validate_workspace(root: &Path) -> Result<bool, String> {
         return Ok(false);
     }
 
-    if db_path.exists() && Connection::open(&db_path).is_err() {
-        return Ok(false);
-    }
-
-    Ok(true)
+    Ok(!(db_path.exists() && Connection::open(&db_path).is_err()))
 }
 
 /// Reads workspace config and metadata for an existing workspace.

@@ -8,7 +8,8 @@ import {
   type CompendiumSpell,
   type CompendiumSubclass,
   type CompendiumMonster,
-  type CompendiumFacility
+  type CompendiumFacility,
+  type CompendiumItem,
 } from '../db/compendiumDb';
 import { detectHomebrewRules, type RuleDetectionResult } from './ruleDetector';
 import { notifyMonstersUpdated } from '../services/ingestPipeline';
@@ -22,9 +23,12 @@ export interface ExtractionResult {
   subclassesExtracted: CompendiumSubclass[];
   monstersExtracted: CompendiumMonster[];
   facilitiesExtracted: CompendiumFacility[];
+  itemsExtracted: CompendiumItem[];
   tablesExtracted: IngestedTable[];
   detectedHomebrewRules: RuleDetectionResult[];
   rawChunks: string[];
+  pagesProcessed: number;
+  warnings: string[];
 }
 
 export function slugifyPackageName(name: string): string {
@@ -35,10 +39,200 @@ export function slugifyPackageName(name: string): string {
     .replace(/(^-|-$)/g, '') || 'custom-package';
 }
 
+export interface PdfTextItemLike {
+  str?: string;
+  transform?: number[];
+  width?: number;
+  height?: number;
+}
+
 /**
- * Parses raw text from a PDF file using pdfjs-dist
+ * Validates that a PDF source is non-empty and begins with a `%PDF-` header.
+ * Reads at most 16 bytes for File/Blob inputs so 140MB-315MB+ files fail instantly if corrupt.
  */
-export async function extractPdfTextPages(file: File | Blob | ArrayBuffer | Uint8Array): Promise<string[]> {
+export async function validatePdfHeader(
+  file: File | Blob | ArrayBuffer | Uint8Array
+): Promise<void> {
+  let headBytes: Uint8Array;
+  if (file instanceof Uint8Array) {
+    if (file.byteLength === 0) {
+      throw new Error('Source PDF is empty (0 B) or unreadable.');
+    }
+    headBytes = file.subarray(0, 16);
+  } else if (file instanceof ArrayBuffer) {
+    if (file.byteLength === 0) {
+      throw new Error('Source PDF is empty (0 B) or unreadable.');
+    }
+    headBytes = new Uint8Array(file, 0, Math.min(16, file.byteLength));
+  } else {
+    if (file.size === 0) {
+      throw new Error('Source PDF is empty (0 B) or unreadable.');
+    }
+    const headerBuf = await file.slice(0, 16).arrayBuffer();
+    headBytes = new Uint8Array(headerBuf);
+  }
+
+  let headerStr = '';
+  for (let i = 0; i < headBytes.length; i++) {
+    headerStr += String.fromCharCode(headBytes[i]);
+  }
+  if (!headerStr.includes('%PDF-')) {
+    throw new Error('Invalid PDF header: missing %PDF- signature.');
+  }
+}
+
+interface PositionedTextRun {
+  str: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+function groupPositionedRunsIntoLines(runs: PositionedTextRun[]): string[] {
+  if (runs.length === 0) return [];
+  const sorted = [...runs].sort((a, b) => b.y - a.y || a.x - b.x);
+  const lineGroups: PositionedTextRun[][] = [];
+
+  for (const run of sorted) {
+    const tol = Math.max(3, (run.h || 10) * 0.45);
+    const lastGroup = lineGroups[lineGroups.length - 1];
+    if (lastGroup && Math.abs(lastGroup[0].y - run.y) <= tol) {
+      lastGroup.push(run);
+    } else {
+      lineGroups.push([run]);
+    }
+  }
+
+  const lines: string[] = [];
+  for (const group of lineGroups) {
+    group.sort((a, b) => a.x - b.x);
+    let lineText = '';
+    let prevEndX: number | null = null;
+    for (const run of group) {
+      const text = run.str;
+      if (!text) continue;
+      if (lineText.length === 0) {
+        lineText = text;
+      } else {
+        const gap = prevEndX !== null ? run.x - prevEndX : 4;
+        const needsSpace =
+          gap > 1.5 && !lineText.endsWith(' ') && !text.startsWith(' ');
+        lineText += (needsSpace ? ' ' : '') + text;
+      }
+      prevEndX = run.x + Math.max(run.w, text.length * 4.5);
+    }
+    const cleaned = lineText
+      .replace(/\b\d+\s+0\s+[Rnf]\b/g, '')
+      .replace(/<<[\s\S]*?>>/g, '')
+      .replace(/\b(obj|endobj|xref|trailer|startxref)\b/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (cleaned.length > 0) {
+      lines.push(cleaned);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Reconstructs reading-order lines from PDF.js text items, separating two-column
+ * 5e sourcebook layouts into left-column then right-column streams with preserved `\n`.
+ */
+export function reconstructPdfPageLines(
+  items: PdfTextItemLike[],
+  pageWidth = 612
+): string {
+  const runs: PositionedTextRun[] = [];
+  let hasCoords = false;
+
+  for (const item of items) {
+    const str = typeof item?.str === 'string' ? item.str : '';
+    if (!str.trim()) continue;
+    const tr = Array.isArray(item.transform) ? item.transform : null;
+    const x = tr && Number.isFinite(tr[4]) ? tr[4] : 0;
+    const y = tr && Number.isFinite(tr[5]) ? tr[5] : 0;
+    if (tr && (x !== 0 || y !== 0)) hasCoords = true;
+    runs.push({
+      str,
+      x,
+      y,
+      w: Number.isFinite(item.width) ? Number(item.width) : 0,
+      h: Number.isFinite(item.height) ? Number(item.height) : 10,
+    });
+  }
+
+  if (runs.length === 0) return '';
+  if (!hasCoords) {
+    return runs.map((r) => r.str.trim()).join('\n');
+  }
+
+  const midpoint = pageWidth > 0 ? pageWidth / 2 : 306;
+  const leftRuns: PositionedTextRun[] = [];
+  const rightRuns: PositionedTextRun[] = [];
+  const spanRuns: PositionedTextRun[] = [];
+
+  for (const r of runs) {
+    const endX = r.x + r.w;
+    if (r.w > 40 && r.x < midpoint - 24 && endX > midpoint + 24) {
+      spanRuns.push(r);
+    } else if (r.x < midpoint) {
+      leftRuns.push(r);
+    } else {
+      rightRuns.push(r);
+    }
+  }
+
+  const isTwoColumn = leftRuns.length >= 4 && rightRuns.length >= 4;
+  let allLines: string[];
+
+  if (!isTwoColumn) {
+    allLines = groupPositionedRunsIntoLines(runs);
+  } else {
+    const colTopY = Math.max(
+      leftRuns[0]?.y ?? 0,
+      ...leftRuns.map((r) => r.y),
+      ...rightRuns.map((r) => r.y)
+    );
+    const colBottomY = Math.min(
+      ...leftRuns.map((r) => r.y),
+      ...rightRuns.map((r) => r.y)
+    );
+    const topBanners = spanRuns.filter((r) => r.y >= colTopY - 4);
+    const midSpans = spanRuns.filter((r) => r.y < colTopY - 4 && r.y > colBottomY + 4);
+    const bottomFooters = spanRuns.filter((r) => r.y <= colBottomY + 4);
+
+    if (midSpans.length > 0) {
+      leftRuns.push(...midSpans.filter((r) => r.x < midpoint));
+      rightRuns.push(...midSpans.filter((r) => r.x >= midpoint));
+    }
+
+    allLines = [
+      ...groupPositionedRunsIntoLines(topBanners),
+      ...groupPositionedRunsIntoLines(leftRuns),
+      ...groupPositionedRunsIntoLines(rightRuns),
+      ...groupPositionedRunsIntoLines(bottomFooters),
+    ];
+  }
+
+  return allLines
+    .join('\n')
+    .replace(/([A-Za-z])-\n([a-z])/g, '$1$2')
+    .trim();
+}
+
+/**
+ * Parses raw text from a PDF file using pdfjs-dist with on-demand streaming for large files.
+ */
+export async function extractPdfTextPages(
+  file: File | Blob | ArrayBuffer | Uint8Array,
+  options: {
+    maxPages?: number;
+    onProgress?: (pageNum: number, totalPages: number) => void;
+  } = {}
+): Promise<string[]> {
+  await validatePdfHeader(file);
+
   const pdfjsLib = await import('pdfjs-dist');
   if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
     try {
@@ -50,41 +244,68 @@ export async function extractPdfTextPages(file: File | Blob | ArrayBuffer | Uint
     }
   }
 
-  let buffer: Uint8Array;
-  if (file instanceof Uint8Array) {
-    buffer = file;
-  } else if (file instanceof ArrayBuffer) {
-    buffer = new Uint8Array(file);
+  let objectUrl: string | null = null;
+  let loadingTask: any;
+
+  if (
+    typeof Blob !== 'undefined' &&
+    file instanceof Blob &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
+    objectUrl = URL.createObjectURL(file);
+    loadingTask = pdfjsLib.getDocument({
+      url: objectUrl,
+      disableRange: false,
+      disableAutoFetch: true,
+      disableStream: false,
+    });
   } else {
-    const arrayBuffer = await file.arrayBuffer();
-    buffer = new Uint8Array(arrayBuffer);
+    let buffer: Uint8Array;
+    if (file instanceof Uint8Array) {
+      buffer = file;
+    } else if (file instanceof ArrayBuffer) {
+      buffer = new Uint8Array(file);
+    } else {
+      const arrayBuffer = await file.arrayBuffer();
+      buffer = new Uint8Array(arrayBuffer);
+    }
+    loadingTask = pdfjsLib.getDocument({ data: buffer });
   }
 
-  const loadingTask = pdfjsLib.getDocument({ data: buffer });
   const pdfDoc = await loadingTask.promise;
   const pagesText: string[] = [];
 
-  const maxPages = Math.min(pdfDoc.numPages, 300);
-  for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-    const page = await pdfDoc.getPage(pageNum);
-    const textContent = await page.getTextContent();
-    const pageStrings = textContent.items
-      .map((item: any) => item.str || '')
-      .filter((str: string) => str.trim().length > 0);
+  try {
+    const totalPages = Math.min(pdfDoc.numPages, options.maxPages ?? 2000);
+    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+      const page = await pdfDoc.getPage(pageNum);
+      try {
+        const viewport = page.getViewport({ scale: 1.0 });
+        const textContent = await page.getTextContent();
+        const cleanText = reconstructPdfPageLines(
+          (textContent.items || []) as PdfTextItemLike[],
+          viewport?.width || 612
+        );
 
-    const rawText = pageStrings.join(' ');
-    const cleanText = rawText
-      .replace(/\b\d+\s+0\s+[Rnf]\b/g, '')
-      .replace(/<<[\s\S]*?>>/g, '')
-      .replace(/\b(obj|endobj|xref|trailer|startxref)\b/g, '')
-      .trim();
+        pagesText.push(cleanText);
+        options.onProgress?.(pageNum, totalPages);
+      } finally {
+        page.cleanup?.();
+      }
 
-    if (cleanText.length > 0) {
-      pagesText.push(cleanText);
+      if (pageNum % 5 === 0) {
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
-
-    if (pageNum % 5 === 0) {
-      await new Promise((r) => setTimeout(r, 0));
+  } finally {
+    try {
+      await pdfDoc.destroy?.();
+    } catch {
+      // ignore destroy errors
+    }
+    if (objectUrl && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(objectUrl);
     }
   }
 
@@ -92,32 +313,37 @@ export async function extractPdfTextPages(file: File | Blob | ArrayBuffer | Uint
 }
 
 /**
- * Heuristically parses structured 5e Spells from text
+ * Heuristically parses structured 5e Spells from text (classic 5e, 2024, and Markdown variants).
  */
 export function parseSpellsFromText(text: string, sourceName: string, packageId: string): CompendiumSpell[] {
   const spells: CompendiumSpell[] = [];
+  const seenIds = new Set<string>();
+  const normalized = text.replace(/\r\n/g, '\n');
 
-  // Match pattern: Spell Name\n[Level] [School]\nCasting Time: ...
-  const spellRegex = /(?:^|\n)([A-Z][A-Za-z\s'-]{2,30})\n(?:([1-9]|cantrip)(?:st|nd|rd|th)?[- ]level\s+([a-z]+)|([a-z]+)\s+cantrip)\b[\s\S]*?(?=Casting Time:\s*([^\n]+))[\s\S]*?(?=Range:\s*([^\n]+))[\s\S]*?(?=Components:\s*([^\n]+))[\s\S]*?(?=Duration:\s*([^\n]+))([\s\S]*?)(?=(?:\n[A-Z][A-Za-z\s'-]{2,30}\n(?:[1-9]|cantrip)|$))/gi;
+  // Match pattern: Spell Name\n([Level] [School] | Level X School)\nCasting Time: ...
+  const spellRegex = /(?:^|\n)(?:[#>*\s]*)([A-Z][A-Za-z\s'’/-]{2,38})\n(?:[*_]*)(?:([1-9]|cantrip)(?:st|nd|rd|th)?[- ]level\s+([a-z]+)|([a-z]+)\s+cantrip|Level\s+([0-9])\s+([a-z]+))\b[^\n]*\n[\s\S]*?\*{0,2}Casting Time:?\*{0,2}\s*([^\n]+)[\s\S]*?\*{0,2}Range:?\*{0,2}\s*([^\n]+)[\s\S]*?\*{0,2}Components:?\*{0,2}\s*([^\n]+)[\s\S]*?\*{0,2}Duration:?\*{0,2}\s*([^\n]+)([\s\S]*?)(?=(?:\n(?:[#>*\s]*)[A-Z][A-Za-z\s'’/-]{2,38}\n(?:[*_]*)(?:[1-9]|cantrip|Level\s+[0-9])|$))/gi;
 
   let match: RegExpExecArray | null;
-  while ((match = spellRegex.exec(text)) !== null) {
-    const name = match[1]?.trim();
-    const levelStr = (match[2] || (match[4] ? '0' : '1')).toLowerCase();
-    const level = levelStr.includes('cantrip') ? 0 : parseInt(levelStr, 10) || 1;
-    const school = (match[3] || match[4] || 'Evocation').trim();
-    const castingTime = match[5]?.trim() || '1 action';
-    const range = match[6]?.trim() || '60 feet';
-    const components = match[7]?.trim() || 'V, S';
-    const duration = match[8]?.trim() || 'Instantaneous';
-    const descRaw = match[9]?.trim() || '';
+  while ((match = spellRegex.exec(normalized)) !== null) {
+    const name = match[1]?.replace(/[*_#`]+/g, '').trim();
+    const levelStr = (match[2] || match[5] || (match[4] ? '0' : '1')).toLowerCase();
+    const level = levelStr.includes('cantrip') ? 0 : parseInt(levelStr, 10) || 0;
+    const school = (match[3] || match[4] || match[6] || 'Evocation').trim();
+    const castingTime = match[7]?.replace(/\*\*/g, '').trim() || '1 action';
+    const range = match[8]?.replace(/\*\*/g, '').trim() || '60 feet';
+    const components = match[9]?.replace(/\*\*/g, '').trim() || 'V, S';
+    const duration = match[10]?.replace(/\*\*/g, '').trim() || 'Instantaneous';
+    const descRaw = match[11]?.trim() || '';
 
-    if (name && name.length < 35 && !name.includes('Chapter') && !name.includes('Table')) {
+    if (name && name.length < 40 && !name.includes('Chapter') && !name.includes('Table')) {
+      const id = `spell-${packageId}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
       spells.push({
-        id: `spell-${packageId}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        id,
         name,
         level,
-        school: school.charAt(0).toUpperCase() + school.slice(1),
+        school: school.charAt(0).toUpperCase() + school.slice(1).toLowerCase(),
         parentClass: inferParentClasses(name, descRaw),
         castingTime,
         range,
@@ -242,120 +468,359 @@ export function parseFacilitiesFromText(text: string, sourceName: string, packag
   return facilities;
 }
 
+function stripMdHeading(line: string): string {
+  return line
+    .replace(/^[\s>#*_-]+/, '')
+    .replace(/[*_`]+$/g, '')
+    .trim();
+}
+
+const INVALID_ENTITY_HEADINGS = /^(table|figure|chapter|appendix|actions|reactions|legendary actions|bonus actions|traits|skills|senses|languages|challenge|page\s+\d+|armor class|hit points|speed)\b/i;
+
+function parseChallengeRating(crRaw: string): number {
+  const clean = crRaw.trim();
+  if (clean === '1/8') return 0.125;
+  if (clean === '1/4') return 0.25;
+  if (clean === '1/2') return 0.5;
+  if (clean === '0') return 0;
+  const parsed = parseFloat(clean);
+  return Number.isFinite(parsed) ? parsed : 1;
+}
+
+function parseAbilityScoresFromBlock(block: string): {
+  str: number;
+  dex: number;
+  con: number;
+  int: number;
+  wis: number;
+  cha: number;
+} {
+  const defaults = { str: 10, dex: 10, con: 10, int: 10, wis: 10, cha: 10 };
+  const inline = block.match(
+    /\bSTR\b[^\d]{0,12}(\d{1,2})\b[\s\S]{0,40}?\bDEX\b[^\d]{0,12}(\d{1,2})\b[\s\S]{0,40}?\bCON\b[^\d]{0,12}(\d{1,2})\b[\s\S]{0,40}?\bINT\b[^\d]{0,12}(\d{1,2})\b[\s\S]{0,40}?\bWIS\b[^\d]{0,12}(\d{1,2})\b[\s\S]{0,40}?\bCHA\b[^\d]{0,12}(\d{1,2})\b/i
+  );
+  if (inline) {
+    return {
+      str: parseInt(inline[1], 10) || 10,
+      dex: parseInt(inline[2], 10) || 10,
+      con: parseInt(inline[3], 10) || 10,
+      int: parseInt(inline[4], 10) || 10,
+      wis: parseInt(inline[5], 10) || 10,
+      cha: parseInt(inline[6], 10) || 10,
+    };
+  }
+
+  const headerIdx = block.search(/\bSTR\s+DEX\s+CON\s+INT\s+WIS\s+CHA\b/i);
+  if (headerIdx >= 0) {
+    const window = block.slice(headerIdx, headerIdx + 160).replace(/\([+-]?\d+\)/g, ' ');
+    const nums = (window.match(/\b\d{1,2}\b/g) || [])
+      .map((n) => parseInt(n, 10))
+      .filter((n) => n >= 1 && n <= 30);
+    if (nums.length >= 6) {
+      return {
+        str: nums[0],
+        dex: nums[1],
+        con: nums[2],
+        int: nums[3],
+        wis: nums[4],
+        cha: nums[5],
+      };
+    }
+  }
+  return defaults;
+}
+
+const SIZE_TYPE_REGEX =
+  /^(?:swarm\s+of\s+)?(Tiny|Small|Medium|Large|Huge|Gargantuan)\s+(aberration|beast|celestial|construct|dragon|elemental|fey|fiend|giant|humanoid|monstrosity|ooze|plant|undead)([^,\n]*)(?:,\s*([^\n]+))?$/i;
+
 /**
- * Heuristically parses Monster stat blocks from text
+ * Anchor-based multi-line 5e monster parser supporting classic 5e, swarm,
+ * markdown-formatted, and 2024 compact statblocks across column breaks.
  */
-export function parseMonstersFromText(text: string, sourceName: string, packageId: string): CompendiumMonster[] {
+export function parseMonstersFromText(
+  text: string,
+  sourceName: string,
+  packageId: string
+): CompendiumMonster[] {
   const monsters: CompendiumMonster[] = [];
+  const seenIds = new Set<string>();
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
 
-  // Match: Monster Name \n Armor Class [AC] \n Hit Points [HP]
-  const monsterRegex = /(?:^|\n)([A-Z][A-Za-z\s'-]{2,30})\n(?:(Tiny|Small|Medium|Large|Huge|Gargantuan)\s+([a-z\s(),]+),\s+([a-z\s]+))\b[\s\S]*?Armor Class\s+([0-9]{1,2})[\s\S]*?Hit Points\s+([0-9]{1,4})[\s\S]*?Speed\s+([0-9a-z\s,.]+)[\s\S]*?Challenge\s+([0-9/]+)/gi;
+  const anchorIndices: Array<{ idx: number; sizeMatch: RegExpMatchArray | null }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = stripMdHeading(lines[i]);
+    if (!cleaned) continue;
+    const sizeMatch = cleaned.match(SIZE_TYPE_REGEX);
+    if (sizeMatch) {
+      anchorIndices.push({ idx: i, sizeMatch });
+      continue;
+    }
 
-  let match: RegExpExecArray | null;
-  while ((match = monsterRegex.exec(text)) !== null) {
-    const name = match[1]?.trim();
-    const size = match[2]?.trim() || 'Medium';
-    const type = match[3]?.trim() || 'Humanoid';
-    const alignment = match[4]?.trim() || 'Neutral';
-    const ac = parseInt(match[5], 10) || 10;
-    const hp = parseInt(match[6], 10) || 10;
-    const speed = match[7]?.trim() || '30 ft.';
-    const crStr = match[8]?.trim() || '1';
-    let cr = 1;
-    if (crStr === '1/8') cr = 0.125;
-    else if (crStr === '1/4') cr = 0.25;
-    else if (crStr === '1/2') cr = 0.5;
-    else cr = parseFloat(crStr) || 1;
+    // Fallback anchor: direct AC/Armor Class line without preceding Size+Type
+    if (/^\*{0,2}(?:Armor Class|AC)\*{0,2}:?\s*\d{1,2}\b/i.test(cleaned)) {
+      const hasPrevAnchor = anchorIndices.some((a) => i - a.idx <= 5);
+      if (!hasPrevAnchor) {
+        const nextSlice = lines.slice(i, Math.min(lines.length, i + 5)).join('\n');
+        if (/\b(?:Hit Points|HP)\*{0,2}:?\s*\d{1,4}\b/i.test(nextSlice)) {
+          anchorIndices.push({ idx: i, sizeMatch: null });
+        }
+      }
+    }
+  }
 
-    if (name && name.length < 35 && !name.includes('Table') && !name.includes('Figure')) {
-      monsters.push({
-        id: `monster-${packageId}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
-        name,
-        cr,
-        size,
-        type,
-        alignment,
-        ac,
-        hp,
-        speed,
-        str: 10,
-        dex: 10,
-        con: 10,
-        int: 10,
-        wis: 10,
-        cha: 10,
-        actions: [
-          { name: 'Attack', description: `Standard creature attack roll with AC ${ac}.` }
-        ],
-        sourceBook: sourceName,
-        packageId,
-        origin: 'USER_IMPORT'
+  for (let a = 0; a < anchorIndices.length; a++) {
+    const { idx, sizeMatch } = anchorIndices[a];
+
+    // Walk backward up to 2 non-empty lines to locate monster name
+    let name = '';
+    for (let k = idx - 1; k >= Math.max(0, idx - 3); k--) {
+      const cand = stripMdHeading(lines[k]);
+      if (!cand) continue;
+      if (
+        cand.length >= 2 &&
+        cand.length <= 55 &&
+        !cand.includes(':') &&
+        !INVALID_ENTITY_HEADINGS.test(cand)
+      ) {
+        name = cand;
+        break;
+      }
+      break;
+    }
+    if (!name) continue;
+
+    const nextAnchorIdx =
+      a + 1 < anchorIndices.length ? Math.max(idx + 1, anchorIndices[a + 1].idx - 2) : lines.length;
+    const blockEnd = Math.min(nextAnchorIdx, idx + 90);
+    const block = lines.slice(idx, blockEnd).join('\n').slice(0, 4500);
+
+    const acMatch = block.match(/\b(?:Armor Class|AC)\*{0,2}:?\s*(\d{1,2})\b/i);
+    const hpMatch = block.match(/\b(?:Hit Points|HP)\*{0,2}:?\s*(\d{1,4})\b/i);
+    const crMatch = block.match(/\b(?:Challenge|CR)\*{0,2}:?\s*(1\/8|1\/4|1\/2|\d+(?:\.\d+)?)\b/i);
+
+    if (!acMatch && !hpMatch) continue;
+    if ((!acMatch || !hpMatch) && !crMatch) continue;
+
+    const ac = acMatch ? parseInt(acMatch[1], 10) : 10;
+    const hp = hpMatch ? parseInt(hpMatch[1], 10) : 10;
+    const cr = crMatch ? parseChallengeRating(crMatch[1]) : 1;
+
+    const speedMatch = block.match(/\bSpeed\*{0,2}:?\s*([^\n]+)/i);
+    const speed = speedMatch ? speedMatch[1].replace(/\*\*/g, '').trim() : '30 ft.';
+
+    const size = sizeMatch ? sizeMatch[1] : 'Medium';
+    const rawSubtype = sizeMatch ? `${sizeMatch[2]}${sizeMatch[3] || ''}`.trim() : 'Humanoid';
+    const alignment = sizeMatch?.[4] ? sizeMatch[4].trim() : 'Neutral';
+
+    const abilities = parseAbilityScoresFromBlock(block);
+    const parsedActions: Array<{ name: string; description: string }> = [];
+    const actionsSection = block.match(/\bActions\b[\s\S]*$/i);
+    if (actionsSection) {
+      const actionMatches = actionsSection[0].matchAll(
+        /(?:^|\n)\*{0,3}([A-Z][A-Za-z\s'()-]{2,35})\.\*{0,3}\s+([^\n]+)/g
+      );
+      for (const act of actionMatches) {
+        if (parsedActions.length >= 6) break;
+        const actName = act[1].trim();
+        if (!/^(Actions|Reactions|Traits)$/i.test(actName)) {
+          parsedActions.push({ name: actName, description: act[2].trim() });
+        }
+      }
+    }
+    if (parsedActions.length === 0) {
+      parsedActions.push({
+        name: 'Attack',
+        description: `Standard creature attack roll with AC ${ac}.`,
       });
     }
+
+    const id = `monster-${packageId}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    monsters.push({
+      id,
+      name,
+      cr,
+      size: size.charAt(0).toUpperCase() + size.slice(1).toLowerCase(),
+      type: rawSubtype,
+      alignment,
+      ac,
+      hp,
+      speed,
+      str: abilities.str,
+      dex: abilities.dex,
+      con: abilities.con,
+      int: abilities.int,
+      wis: abilities.wis,
+      cha: abilities.cha,
+      actions: parsedActions,
+      sourceBook: sourceName,
+      packageId,
+      origin: 'USER_IMPORT',
+    });
   }
 
   return monsters;
 }
 
+const ITEM_HEADER_REGEX =
+  /^(Weapon(?:\s*\([^)]+\))?|Armor(?:\s*\([^)]+\))?|Wondrous item|Potion|Ring|Rod|Staff|Wand|Scroll|Shield|Adventuring gear)[^,\n]*,\s*(common|uncommon|rare|very rare|legendary|artifact)\b([^\n]*)$/i;
+
+/**
+ * Heuristically parses 5e Magic Items & Equipment from text.
+ */
+export function parseItemsFromText(
+  text: string,
+  sourceName: string,
+  packageId: string
+): CompendiumItem[] {
+  const items: CompendiumItem[] = [];
+  const seenIds = new Set<string>();
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+
+  for (let i = 0; i < lines.length; i++) {
+    const cleaned = stripMdHeading(lines[i]);
+    if (!cleaned) continue;
+    const match = cleaned.match(ITEM_HEADER_REGEX);
+    if (!match) continue;
+
+    let name = '';
+    for (let k = i - 1; k >= Math.max(0, i - 3); k--) {
+      const cand = stripMdHeading(lines[k]);
+      if (!cand) continue;
+      if (cand.length >= 2 && cand.length <= 55 && !cand.includes(':') && !INVALID_ENTITY_HEADINGS.test(cand)) {
+        name = cand;
+        break;
+      }
+      break;
+    }
+    if (!name) continue;
+
+    const rawType = match[1].replace(/\([^)]+\)/g, '').trim();
+    const rarityRaw = match[2].toLowerCase();
+    const rarity =
+      rarityRaw === 'very rare'
+        ? 'Very Rare'
+        : rarityRaw.charAt(0).toUpperCase() + rarityRaw.slice(1);
+    const attunement = /requires attunement/i.test(cleaned);
+    const desc = lines
+      .slice(i + 1, Math.min(lines.length, i + 10))
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join(' ')
+      .slice(0, 800);
+
+    const id = `item-${packageId}-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+    if (seenIds.has(id)) continue;
+    seenIds.add(id);
+
+    items.push({
+      id,
+      name,
+      type: rawType.charAt(0).toUpperCase() + rawType.slice(1).toLowerCase(),
+      rarity,
+      attunement,
+      description: desc || `${name} (${rarity})`,
+      sourceBook: sourceName,
+      packageId,
+      origin: 'USER_IMPORT',
+    });
+  }
+
+  return items;
+}
+
 /**
  * Master In-Browser Extraction Pipeline:
- * Ingests a file/blob/text, extracts spells, subclasses, monsters, and facilities,
+ * Ingests a file/blob/text, extracts spells, subclasses, monsters, facilities, and items,
  * bulk inserts them into compendiumDb, and tests for modular homebrew rules.
  */
 export async function extractAndStoreCompendiumSource(
   fileOrText: File | Blob | string,
-  fileName: string
+  fileName: string,
+  onProgress?: (percent: number, message: string) => void
 ): Promise<ExtractionResult> {
   const packageId = slugifyPackageName(fileName);
+  const warnings: string[] = [];
   let chunks: string[] = [];
 
   if (typeof fileOrText === 'string') {
     chunks = [fileOrText];
-  } else if (fileName.endsWith('.pdf')) {
-    chunks = await extractPdfTextPages(fileOrText);
+  } else if (fileName.toLowerCase().endsWith('.pdf') || fileOrText.type === 'application/pdf') {
+    chunks = await extractPdfTextPages(fileOrText, {
+      onProgress: (page, total) => {
+        const pct = total > 0 ? Math.round((page / total) * 70) : 10;
+        onProgress?.(pct, `Extracting PDF page ${page}/${total}...`);
+      },
+    });
   } else {
     const text = await fileOrText.text();
     chunks = [text];
   }
 
+  const nonEmptyChunks = chunks.filter((c) => c.trim().length > 0);
+  if (nonEmptyChunks.length === 0 && typeof fileOrText !== 'string') {
+    warnings.push(
+      `No selectable text found in "${fileName}" (${chunks.length} pages scanned). This PDF may be scanned images without an OCR text layer.`
+    );
+  }
+
   // Yield to allow UI frame updates
   await new Promise((r) => setTimeout(r, 0));
 
-  const spellsExtracted: CompendiumSpell[] = [];
-  const subclassesExtracted: CompendiumSubclass[] = [];
-  const facilitiesExtracted: CompendiumFacility[] = [];
-  const monstersExtracted: CompendiumMonster[] = [];
+  const spellMap = new Map<string, CompendiumSpell>();
+  const subclassMap = new Map<string, CompendiumSubclass>();
+  const facilityMap = new Map<string, CompendiumFacility>();
+  const monsterMap = new Map<string, CompendiumMonster>();
+  const itemMap = new Map<string, CompendiumItem>();
 
-  // Bounded chunk-by-chunk extraction with pre-filtering
-  for (let i = 0; i < chunks.length; i++) {
-    const chunk = chunks[i];
-    if (chunk.includes('Casting Time:') || chunk.includes('cantrip') || chunk.includes('-level')) {
-      spellsExtracted.push(...parseSpellsFromText(chunk, fileName, packageId));
+  // Sliding 2-page overlap windows catch statblocks spanning across page boundaries
+  for (let i = 0; i < nonEmptyChunks.length; i++) {
+    const curr = nonEmptyChunks[i];
+    const nextTail = nonEmptyChunks[i + 1] ? '\n' + nonEmptyChunks[i + 1].slice(0, 1800) : '';
+    const windowText = curr + nextTail;
+
+    if (/casting time|cantrip|-level|level\s+\d/i.test(windowText)) {
+      for (const s of parseSpellsFromText(windowText, fileName, packageId)) {
+        if (!spellMap.has(s.id)) spellMap.set(s.id, s);
+      }
     }
-    if (chunk.includes('Archetype') || chunk.includes('Domain') || chunk.includes('Circle') || chunk.includes('Oath') || chunk.includes('Tradition')) {
-      subclassesExtracted.push(...parseSubclassesFromText(chunk, fileName, packageId));
+    if (/archetype|domain|circle|oath|tradition/i.test(windowText)) {
+      for (const sc of parseSubclassesFromText(windowText, fileName, packageId)) {
+        if (!subclassMap.has(sc.id)) subclassMap.set(sc.id, sc);
+      }
     }
-    if (chunk.includes('Facility') || chunk.includes('Room') || chunk.includes('Chamber') || chunk.includes('Area ')) {
-      facilitiesExtracted.push(...parseFacilitiesFromText(chunk, fileName, packageId));
+    if (/facility|room|chamber|area /i.test(windowText)) {
+      for (const fac of parseFacilitiesFromText(windowText, fileName, packageId)) {
+        if (!facilityMap.has(fac.id)) facilityMap.set(fac.id, fac);
+      }
     }
-    if (chunk.includes('Armor Class') && chunk.includes('Hit Points')) {
-      monstersExtracted.push(...parseMonstersFromText(chunk, fileName, packageId));
+    if (/(armor class|\bac\b)/i.test(windowText) && /(hit points|\bhp\b)/i.test(windowText)) {
+      for (const m of parseMonstersFromText(windowText, fileName, packageId)) {
+        if (!monsterMap.has(m.id)) monsterMap.set(m.id, m);
+      }
+    }
+    if (/(weapon|armor|wondrous item|potion|ring|rod|staff|wand|scroll)/i.test(windowText)) {
+      for (const it of parseItemsFromText(windowText, fileName, packageId)) {
+        if (!itemMap.has(it.id)) itemMap.set(it.id, it);
+      }
     }
 
     if (i % 10 === 0) {
+      const pct = 70 + Math.round(((i + 1) / Math.max(1, nonEmptyChunks.length)) * 25);
+      onProgress?.(pct, `Parsing 5e entities (${i + 1}/${nonEmptyChunks.length} sections)...`);
       await new Promise((r) => setTimeout(r, 0));
     }
   }
 
-  const fullText = chunks.join('\n\n');
+  const spellsExtracted = Array.from(spellMap.values());
+  const subclassesExtracted = Array.from(subclassMap.values());
+  const facilitiesExtracted = Array.from(facilityMap.values());
+  const monstersExtracted = Array.from(monsterMap.values());
+  const itemsExtracted = Array.from(itemMap.values());
 
-  // Fallback for short texts where entities may straddle boundary
-  if (monstersExtracted.length === 0 && spellsExtracted.length === 0 && fullText.length < 65536) {
-    spellsExtracted.push(...parseSpellsFromText(fullText, fileName, packageId));
-    subclassesExtracted.push(...parseSubclassesFromText(fullText, fileName, packageId));
-    facilitiesExtracted.push(...parseFacilitiesFromText(fullText, fileName, packageId));
-    monstersExtracted.push(...parseMonstersFromText(fullText, fileName, packageId));
-  }
+  const fullText = nonEmptyChunks.join('\n\n');
 
   // Extract GFM pipe tables
   const tablesExtracted: IngestedTable[] = [];
@@ -407,6 +872,9 @@ export async function extractAndStoreCompendiumSource(
   if (monstersExtracted.length > 0) {
     await compendiumDb.monsters.bulkPut(monstersExtracted);
   }
+  if (itemsExtracted.length > 0 && 'items' in compendiumDb) {
+    await compendiumDb.items.bulkPut(itemsExtracted);
+  }
   if (tablesExtracted.length > 0 && 'ingestedTables' in compendiumDb) {
     await compendiumDb.ingestedTables.bulkAdd(tablesExtracted);
   }
@@ -414,7 +882,7 @@ export async function extractAndStoreCompendiumSource(
   await notifyMonstersUpdated();
 
   // Scan text chunks with Phase 2 heuristic detector
-  const detectedHomebrewRules = detectHomebrewRules(chunks);
+  const detectedHomebrewRules = detectHomebrewRules(nonEmptyChunks);
 
   return {
     packageId,
@@ -423,8 +891,11 @@ export async function extractAndStoreCompendiumSource(
     subclassesExtracted,
     monstersExtracted,
     facilitiesExtracted,
+    itemsExtracted,
     tablesExtracted,
     detectedHomebrewRules,
-    rawChunks: chunks
+    rawChunks: nonEmptyChunks,
+    pagesProcessed: chunks.length,
+    warnings,
   };
 }

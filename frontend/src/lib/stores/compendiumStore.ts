@@ -1,7 +1,7 @@
 // compendiumStore.ts — Custom Items Manager & IndexedDB Persistence
 // Manages manual DM item creation, storage in IndexedDB table 'custom_items', and reactive store access.
 
-import { writable } from 'svelte/store';
+import { customItemsStore } from './customItemsStore.svelte';
 import type { CustomItemDefinition } from '../types/item';
 import { compendiumDb } from '../db/compendiumDb';
 
@@ -11,7 +11,7 @@ const CUSTOM_ITEMS_STORE = 'custom_items';
 const STORAGE_FALLBACK_KEY = 'vtt_custom_items';
 
 let inMemoryCustomItems: CustomItemDefinition[] = [];
-export const customItemsStore = writable<CustomItemDefinition[]>([]);
+export { customItemsStore };
 
 function openCustomItemsDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {

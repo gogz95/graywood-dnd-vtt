@@ -150,9 +150,19 @@ class MapStore {
       wallStore.setWalls(canonicalWallSegments);
       canvasStore.setWallCollisions(canonicalWallSegments);
       canvasStore.setWallsAndDoors(canonicalWallSegments, []);
+      canvasStore.setGridSize(effectiveGridSize);
+      if (typeof options.imageBlob === 'string' && options.imageBlob) {
+        canvasStore.setBackgroundTexture(options.imageBlob);
+      }
 
       // Dispatch live synchronization events
       if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('vtt:maps-updated', {
+            detail: { mapId, name },
+          })
+        );
+
         window.dispatchEvent(
           new CustomEvent('vtt:walls-updated', {
             detail: { mapId, walls: canonicalWallSegments, bounds },
@@ -164,6 +174,9 @@ class MapStore {
             detail: {
               mapId,
               fileName: name,
+              ...(typeof options.imageBlob === 'string' && options.imageBlob
+                ? { url: options.imageBlob }
+                : {}),
               gridSize: effectiveGridSize,
               walls: canonicalWallSegments,
               width: bounds.width,

@@ -36,7 +36,7 @@
         seedSuccessMessage = null;
       }, 3500);
     } catch (err: any) {
-      alert(`SRD Seeding failed: ${err?.message}`);
+      ingestPipelineStore.errorMessage = `SRD Seeding failed: ${err?.message || 'Unknown error'}`;
     } finally {
       isSeeding = false;
     }
@@ -89,7 +89,7 @@
         showHardResetConfirm = false;
       }, 2500);
     } catch (err: any) {
-      alert(`Hard reset failed: ${err?.message}`);
+      ingestPipelineStore.errorMessage = `Hard reset failed: ${err?.message || 'Unknown error'}`;
     } finally {
       isResetting = false;
     }
@@ -365,7 +365,7 @@
                       {item.category}
                     </span>
                     <span class="text-[10px] font-mono text-slate-500 uppercase shrink-0">
-                      .{item.extension} · {formatBytes(item.sizeBytes)}
+                      {item.extension ? `.${item.extension}` : item.category} · {formatBytes(item.sizeBytes)}
                     </span>
                   </div>
 
@@ -444,6 +444,16 @@
         </div>
 
         <div class="flex items-center gap-2">
+          {#if ingestPipelineStore.errorCount > 0 && !ingestPipelineStore.isProcessing}
+            <button
+              type="button"
+              onclick={() => ingestPipelineStore.retryFailed()}
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-300 hover:text-amber-200 bg-amber-950/40 hover:bg-amber-900/50 border border-amber-800/60 transition-colors"
+            >
+              Retry Failed
+            </button>
+          {/if}
+
           {#if ingestPipelineStore.doneCount > 0 || ingestPipelineStore.errorCount > 0}
             <button
               type="button"

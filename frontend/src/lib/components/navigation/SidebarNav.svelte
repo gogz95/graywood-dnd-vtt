@@ -222,7 +222,15 @@
     } else if (view === 'bestiary') {
       activeItemId = 'bestiary:monsters';
     } else if (view === 'compendium') {
-      activeItemId = 'compendium:spells';
+      if (uiStore.compendiumTab === 'items') {
+        if (activeItemId !== 'compendium:unlocks') {
+          activeItemId = 'compendium:items';
+        }
+      } else if (uiStore.compendiumTab === 'rules') {
+        activeItemId = 'compendium:rules';
+      } else {
+        activeItemId = 'compendium:spells';
+      }
     } else if (view === 'party') {
       if (activeTab === 'holdings') {
         activeItemId = 'party:holdings';
@@ -365,17 +373,19 @@
         break;
 
       case 'compendium:spells':
+        uiStore.setCompendiumTab('spells');
+        uiStore.setActiveView('compendium');
+        break;
+
       case 'compendium:items':
       case 'compendium:unlocks':
+        uiStore.setCompendiumTab('items');
         uiStore.setActiveView('compendium');
-        activeTab = 'lore';
-        onSelectTab?.('lore');
         break;
 
       case 'compendium:rules':
+        uiStore.setCompendiumTab('rules');
         uiStore.setActiveView('compendium');
-        activeTab = 'lore';
-        onSelectTab?.('lore');
         floatingWindowsStore.open('sources');
         break;
 

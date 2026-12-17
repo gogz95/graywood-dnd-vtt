@@ -271,8 +271,8 @@
   );
 
   let incomingTrade = $derived(
-    $activeTradeOfferStore && character && $activeTradeOfferStore.receiver_id === character.id
-      ? $activeTradeOfferStore
+    activeTradeOfferStore.current && character && activeTradeOfferStore.current.receiver_id === character.id
+      ? activeTradeOfferStore.current
       : null
   );
 

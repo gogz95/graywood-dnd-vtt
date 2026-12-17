@@ -63,6 +63,7 @@
   // Authentication & Form
   let pin = $state('');
   let activePin = $state('');
+  let characterId = $state<string | null>(safeStorageGetItem('vtt_companion_char_id') || null);
   let characterName = $state(safeStorageGetItem('vtt_companion_char_name') || '');
   let errorMessage = $state<string | null>(null);
   let userDisconnected = $state(false);
@@ -260,7 +261,10 @@
       socket.send(
         JSON.stringify({
           type: 'CharacterSync',
+          ...(characterId ? { character_id: characterId } : {}),
           character_name: charName,
+          current_hp: currentHp,
+          temp_hp: tempHp,
           spell_slots: $state.snapshot(spellSlots),
           inventory: $state.snapshot(inventoryItems),
           currency: $state.snapshot(currency),
@@ -357,7 +361,15 @@
         try {
           const msg = JSON.parse(event.data as string);
           if (msg.type === 'AuthSuccess') {
-            const cleanCharName = characterName.trim() || 'Player Companion';
+            if (typeof msg.character_id === 'string' && msg.character_id.trim()) {
+              characterId = msg.character_id.trim();
+              safeStorageSetItem('vtt_companion_char_id', characterId);
+            }
+            if (!characterName.trim() && typeof msg.character_name === 'string' && msg.character_name.trim()) {
+              characterName = msg.character_name.trim();
+              safeStorageSetItem('vtt_companion_char_name', characterName);
+            }
+            const cleanCharName = characterName.trim() || msg.character_name || 'Player Companion';
             session = {
               sessionId: msg.session_id,
               campaignName: msg.campaign_name || 'Active Campaign',
@@ -373,7 +385,7 @@
             const broadcastPayload: AuthPayload = {
               roomCode: msg.campaign_name || 'Active Campaign',
               token: pinToUse,
-              playerId: msg.session_id,
+              playerId: msg.character_id || msg.session_id,
             };
             saveLocalAuth(broadcastPayload);
             broadcastAuth(broadcastPayload);
@@ -388,6 +400,31 @@
             disconnectSocket();
           } else if (msg.type === 'CombatantSync' && Array.isArray(msg.combatants)) {
             handleCombatantSync(msg.combatants);
+          } else if (msg.type === 'CharacterSync' || msg.type === 'CHARACTER_SYNC') {
+            const targetName = (session?.characterName || characterName.trim() || '').toLowerCase();
+            const idMatches = Boolean(characterId && msg.character_id === characterId);
+            const nameMatches = Boolean(
+              targetName &&
+                typeof msg.character_name === 'string' &&
+                msg.character_name.toLowerCase() === targetName
+            );
+            if (idMatches || nameMatches) {
+              if (typeof msg.current_hp === 'number' && Number.isFinite(msg.current_hp)) {
+                currentHp = Math.max(0, Math.min(maxHp, msg.current_hp));
+              }
+              if (typeof msg.temp_hp === 'number' && Number.isFinite(msg.temp_hp)) {
+                tempHp = Math.max(0, msg.temp_hp);
+              }
+              if (msg.spell_slots && typeof msg.spell_slots === 'object') {
+                spellSlots = msg.spell_slots;
+              }
+              if (Array.isArray(msg.inventory)) {
+                inventoryItems = msg.inventory;
+              }
+              if (msg.currency && typeof msg.currency === 'object') {
+                currency = msg.currency;
+              }
+            }
           } else if (msg.type === 'DiceResult') {
             const rollItem: DiceResultItem = {
               roll_id: msg.roll_id || `roll-${Date.now()}`,
@@ -532,28 +569,36 @@
     const targetName = (characterName.trim() || 'Player Companion').toLowerCase();
     const found = combatants.find(
       (c) =>
+        (characterId && c.id === characterId) ||
         c.name?.toLowerCase() === targetName ||
         (session?.sessionId && c.id === session.sessionId)
     );
 
     if (found) {
+      if (typeof found.id === 'string' && found.id.trim()) {
+        characterId = found.id.trim();
+        safeStorageSetItem('vtt_companion_char_id', characterId);
+      }
       currentHp = typeof found.hp === 'number' ? found.hp : currentHp;
       maxHp = typeof found.max_hp === 'number' ? found.max_hp : maxHp;
+      tempHp = typeof found.temp_hp === 'number' ? Math.max(0, found.temp_hp) : tempHp;
       armorClass = typeof found.ac === 'number' ? found.ac : armorClass;
       conditions = Array.isArray(found.conditions) ? found.conditions : [];
     }
   }
 
-  function emitHpUpdate(newHp: number) {
+  function emitHpUpdate(newHp: number, nextTempHp: number = tempHp) {
     currentHp = Math.max(0, newHp);
-    const charId = session?.characterName || characterName.trim() || 'Player Companion';
+    tempHp = Math.max(0, nextTempHp);
+    const charId = characterId || session?.characterName || characterName.trim() || 'Player Companion';
 
     if (socket && socket.readyState === WebSocket.OPEN) {
       socket.send(
         JSON.stringify({
           type: 'UpdateHp',
           entity_id: charId,
-          delta: currentHp,
+          current_hp: currentHp,
+          temp_hp: tempHp,
         })
       );
     }
@@ -573,18 +618,18 @@
 
   function applyDamage(amount: number) {
     let remaining = amount;
-    if (tempHp > 0) {
-      if (tempHp >= remaining) {
-        tempHp -= remaining;
+    let nextTemp = tempHp;
+    if (nextTemp > 0) {
+      if (nextTemp >= remaining) {
+        nextTemp -= remaining;
         remaining = 0;
       } else {
-        remaining -= tempHp;
-        tempHp = 0;
+        remaining -= nextTemp;
+        nextTemp = 0;
       }
     }
-    if (remaining > 0) {
-      emitHpUpdate(Math.max(0, currentHp - remaining));
-    }
+    const nextHp = remaining > 0 ? Math.max(0, currentHp - remaining) : currentHp;
+    emitHpUpdate(nextHp, nextTemp);
   }
 
   function applyHeal(amount: number) {
@@ -600,7 +645,7 @@
     } else if (type === 'heal') {
       applyHeal(val);
     } else if (type === 'temp') {
-      tempHp = val;
+      emitHpUpdate(currentHp, val);
     }
     calcInput = '';
   }

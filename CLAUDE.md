@@ -28,3 +28,11 @@
 - SVELTE 5 RUNES EXCLUSIVELY: Use `$state`, `$derived`, `$props`, and `$effect`. Never generate legacy Svelte 4 syntax (`$:`, writable store subscriptions, `export let`).
 - SVELTE 5 RUNES MUTABILITY: Mutate `$state` runes directly (e.g., `state.count++`, `state.items.push(newItem)`) or via clean reassignment. Never use legacy Svelte 3/4 store methods (`set`, `update`) on rune-backed states.
 - STRICT 5E SRD BASELINE: When creating or modifying mechanics, entities, or statblocks, strictly output pure 5e SRD 5.1 baselines. Never inject modular, campaign-specific, or homebrew attributes unless explicitly directed.
+
+### RUNTIME & ARCHITECTURE REFERENCE
+- PORTS: Axum HTTP/WS server binds `0.0.0.0:4242` (dynamic fallback `4242..=4252`); Vite dev server runs on `:5173` proxying `/api`, `/assets`, `/plugins`, `/ws`.
+- ROUTES: `/` (DM Workstation), `/projector`, `/play`, `/mobile`, `/portal`, `/?mode=barebones` (`0` addon/modal chunks on boot, `0` `[data-addon]` nodes).
+- HOTKEYS: `F9` / `Ctrl+B` (Staging Curtain), `Ctrl+K` (Command Palette), `Alt+B` (Compendium Tray), `Ctrl+I` (Quick Ingest), `Ctrl+J` (Lore / Journal), `F1` / `?` (Shortcuts), `Ctrl+Shift+N/M/C/Q` (NPC / Merchant / Calendar / Quests).
+- STATE LAYER: Active reactive modules use Svelte 5 rune helpers (`runeStore.svelte.ts`, `.svelte.ts` modules with `.current` access).
+- SANITIZATION: Handout/journal Markdown HTML passes through `frontend/src/lib/utils/htmlSanitizer.ts` (`escapeHtml`, `sanitizeUrl`, `sanitizeRenderedHtml`).
+- CORE VS ADDONS: Optional subsystems live in `frontend/src/plugins/` gated by `pluginHost.svelte.ts`; core tabletop controls remain lazy-loadable without plugin coupling.

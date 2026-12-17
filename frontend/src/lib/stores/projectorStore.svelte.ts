@@ -25,8 +25,8 @@ async function emitTauriEvent(name: string, payload: unknown): Promise<void> {
   try {
     const { emit } = await import('@tauri-apps/api/event');
     await emit(name, payload);
-  } catch {
-    // Tauri event bus unavailable — BC/WS fan-out still covers other surfaces
+  } catch (err) {
+    console.warn('[projectorStore] Tauri event bus unavailable:', err);
   }
 }
 
@@ -209,8 +209,8 @@ class ProjectorStore {
           this.persistCameraLock();
         }
       };
-    } catch {
-      // BroadcastChannel unavailable
+    } catch (err) {
+      console.warn('[projectorStore] BroadcastChannel unavailable:', err);
     }
   }
 
@@ -227,8 +227,8 @@ class ProjectorStore {
         timestamp: Date.now(),
       };
       this.channel.postMessage(payload);
-    } catch {
-      // ignore postMessage failures
+    } catch (err) {
+      console.warn('[projectorStore] Failed posting PROJECTOR_SYNC:', err);
     }
   }
 
@@ -355,8 +355,8 @@ class ProjectorStore {
         customCurtainImage: this.customCurtainImage,
         splashText: this.splashText,
       }));
-    } catch {
-      // ignore postMessage failures
+    } catch (err) {
+      console.warn('[projectorStore] Failed posting PROJECTOR_CURTAIN_TOGGLE:', err);
     }
   }
 
@@ -379,8 +379,8 @@ class ProjectorStore {
       if (this.channel) {
         try {
           this.channel.postMessage(this.buildMessage('SET_CAMERA_LOCK', { isCameraLocked: locked }));
-        } catch {
-          // ignore postMessage failures
+        } catch (err) {
+          console.warn('[projectorStore] Failed posting SET_CAMERA_LOCK:', err);
         }
       }
     }

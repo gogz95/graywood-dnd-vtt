@@ -125,5 +125,6 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 site_snapshot.html
+frontend_dump.md
 *.port
 

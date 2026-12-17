@@ -57,10 +57,16 @@
     canvasStore.clearFog();
   }
 
+  let confirmClearWalls = $state(false);
+
   function handleClearWalls() {
-    if (confirm('Clear all vector walls on current battlemat?')) {
-      canvasStore.clearWalls();
+    if (!confirmClearWalls) {
+      confirmClearWalls = true;
+      setTimeout(() => { confirmClearWalls = false; }, 4000);
+      return;
     }
+    confirmClearWalls = false;
+    canvasStore.clearWalls();
   }
 </script>
 
@@ -183,10 +189,10 @@
     <button
       type="button"
       onclick={handleClearWalls}
-      class="p-1 text-slate-500 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition-colors"
+      class="rounded-lg transition-colors {confirmClearWalls ? 'px-2 py-1 bg-rose-700 text-white font-bold text-[10px]' : 'p-1 text-slate-500 hover:text-rose-400 hover:bg-slate-800'}"
       title="Clear All Wall Vectors"
     >
-      🗑️
+      {confirmClearWalls ? 'Clear Walls?' : '🗑️'}
     </button>
   </div>
 </div>

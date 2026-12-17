@@ -294,7 +294,7 @@
       itemsToIngest = itemsToIngest.concat(reagentsSeed as unknown as Raw5eItem[]);
     }
 
-    const currentRuleset = $activeCampaignRulesetStore;
+    const currentRuleset = activeCampaignRulesetStore.current;
     const { items: adaptedItems } = ingestHomebrewDataset({ items: itemsToIngest }, currentRuleset);
 
     const compendiumEntities = adaptedItems.map(convertAdaptedToCompendiumEntity);
@@ -331,8 +331,8 @@
           <div>
             <div class="flex items-center gap-2">
               <h2 class="text-base font-black text-slate-100 uppercase tracking-wide">5e SRD Compendium</h2>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border {$activeCampaignRulesetStore.isHomebrewActive ? 'bg-amber-950/80 text-amber-300 border-amber-700/50' : 'bg-slate-800 text-slate-300 border-slate-700'}">
-                {$activeCampaignRulesetStore.name}
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold border {activeCampaignRulesetStore.current.isHomebrewActive ? 'bg-amber-950/80 text-amber-300 border-amber-700/50' : 'bg-slate-800 text-slate-300 border-slate-700'}">
+                {activeCampaignRulesetStore.current.name}
               </span>
             </div>
             <p class="text-[11px] text-slate-400">Database of Monsters, Spells, and Equipment with Instant Dispatch</p>
@@ -619,13 +619,13 @@
           <div class="flex items-center gap-2">
             <button
               onclick={() => resetToDefault5e()}
-              class="px-2.5 py-1 text-xs rounded-lg font-semibold transition-all {!$activeCampaignRulesetStore.isHomebrewActive ? 'bg-indigo-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}"
+              class="px-2.5 py-1 text-xs rounded-lg font-semibold transition-all {!activeCampaignRulesetStore.current.isHomebrewActive ? 'bg-indigo-600 text-white shadow' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}"
             >
               Standard 5e (RAW)
             </button>
             <button
               onclick={() => resetToAleamos()}
-              class="px-2.5 py-1 text-xs rounded-lg font-semibold transition-all {$activeCampaignRulesetStore.isHomebrewActive ? 'bg-amber-600 text-slate-950 shadow font-black' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}"
+              class="px-2.5 py-1 text-xs rounded-lg font-semibold transition-all {activeCampaignRulesetStore.current.isHomebrewActive ? 'bg-amber-600 text-slate-950 shadow font-black' : 'bg-slate-800 text-slate-400 hover:text-slate-200'}"
             >
               Aleamos Archipelago
             </button>
@@ -636,38 +636,38 @@
         <div class="grid grid-cols-2 gap-1.5 pt-1 text-[11px]">
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">🪙 Concord Currencies</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableCustomCurrencies ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableCustomCurrencies ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableCustomCurrencies ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableCustomCurrencies ? 'Active' : 'Off'}
             </span>
           </div>
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">⚖️ 10% Assay Clipping Fee</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableCurrencyAssayFee ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableCurrencyAssayFee ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableCurrencyAssayFee ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableCurrencyAssayFee ? 'Active' : 'Off'}
             </span>
           </div>
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">🛡️ Durability & RP Sunder</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableDurabilityRp ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableDurabilityRp ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableDurabilityRp ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableDurabilityRp ? 'Active' : 'Off'}
             </span>
           </div>
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">⏳ 24h Organ Decay</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableOrganDecayTimer ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableOrganDecayTimer ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableOrganDecayTimer ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableOrganDecayTimer ? 'Active' : 'Off'}
             </span>
           </div>
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">🧪 28-Essence Matrix</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableElementalEssenceMatrix ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableElementalEssenceMatrix ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableElementalEssenceMatrix ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableElementalEssenceMatrix ? 'Active' : 'Off'}
             </span>
           </div>
           <div class="p-2 rounded-lg bg-slate-900/80 border border-slate-800/80 flex items-center justify-between">
             <span class="text-slate-300">📜 Regional Dialects</span>
-            <span class="font-bold {$activeCampaignRulesetStore.features.enableRegionalDialects ? 'text-amber-400' : 'text-slate-600'}">
-              {$activeCampaignRulesetStore.features.enableRegionalDialects ? 'Active' : 'Off'}
+            <span class="font-bold {activeCampaignRulesetStore.current.features.enableRegionalDialects ? 'text-amber-400' : 'text-slate-600'}">
+              {activeCampaignRulesetStore.current.features.enableRegionalDialects ? 'Active' : 'Off'}
             </span>
           </div>
         </div>

@@ -1,13 +1,17 @@
+import { validateUploadFileMagic } from '../utils/fileTypeMagic';
+
 export type AssetCategory = 'maps' | 'tokens' | 'audio' | 'models';
 
 /**
- * Uploads a local file asset to the backend storage endpoint.
+ * Uploads a local file asset to the backend storage endpoint after magic-byte validation.
  * Returns the relative URL string accessible across all LAN nodes.
  */
 export async function uploadAsset(
   file: File,
   category: AssetCategory
 ): Promise<string> {
+  await validateUploadFileMagic(file, category);
+
   const formData = new FormData();
   formData.append('file', file);
   formData.append('category', category);

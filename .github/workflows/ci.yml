@@ -60,19 +60,49 @@ jobs:
         run: |
           npm ci --prefix frontend
 
-      - name: Frontend Typecheck and Build Validation
+      - name: Frontend Typecheck, Unit Tests & Build Validation
         run: |
+          npx --prefix frontend tsc -p frontend/tsconfig.json --noEmit
           npm --prefix frontend run check
+          npm --prefix frontend test
           npm --prefix frontend run build
 
       - name: Rust Code Formatting Check
         run: |
           cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 
-      - name: Rust Clippy Analysis
+      - name: Rust Check & Clippy Analysis
         run: |
-          cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust Automated Test Suite
         run: |
           cargo test --manifest-path src-tauri/Cargo.toml --verbose
+
+  e2e:
+    name: Playwright Non-Theatre E2E (ubuntu-latest)
+    runs-on: ubuntu-latest
+    needs: validate
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install Root & Frontend Dependencies
+        run: |
+          npm ci
+          npm ci --prefix frontend
+
+      - name: Install Playwright Chromium
+        run: |
+          npx playwright install --with-deps chromium
+
+      - name: Run Non-Theatre Playwright Suite
+        run: |
+          npm run test:e2e:ci

@@ -73,8 +73,8 @@ export async function importUniversalMap(
             format: 'azgaar',
             name: atlas.name,
           };
-        } catch {
-          // Fall through to non-blocking warning
+        } catch (err) {
+          console.warn('[mapImporter] Azgaar GeoJSON fallback parse warning:', err);
         }
       }
 

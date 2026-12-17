@@ -315,3 +315,16 @@ This document catalogs **177 active open-source repositories** (plus 1 archived/
 - `atlas-vtt/atlas-vtt`, `samcf/ogres`, `Durtur/Dungeoneer`, `ArnoldSmith86/virtualtabletop`, `jaxankey/Virtual-Game-Table`, `luiscastilho/dungeoneering`, `Rolisteam (KDE)`
 - `owlbear-rodeo/sdk`, `VTTaleTeam/VTTale` (micro-kernel boundary concept), `Lebbitheplow/open-game-master` (clamped local AI tool execution)
 - `felddy/foundryvtt-docker`, `dungeon-revealer/dungeon-revealer`
+
+---
+
+## ADOPTION STATUS (GRAYWOOD VTT)
+
+| Capability | Adopted Reference | License Scope | Implementation |
+|---|---|---|---|
+| Expanded SRD 5e baseline | `5e-bits/5e-srd-api`, `downfallx/dnd-5e-srd-markdown` | MIT | `srdCompendiumSeed.json`, `srdSeedService.ts` |
+| LAN QR pairing + PIN auth | `soldair/node-qrcode` | MIT | `qrcode.ts`, `PairingModal.svelte`, `/api/companion/*` |
+| Upload magic-byte checks | `sindresorhus/file-type` | MIT | `fileTypeMagic.ts`, `src-tauri/src/api/assets.rs` |
+| Battlemat Undo/Redo history | `immerjs/immer` ring-buffer pattern | MIT pattern | `undoRedoRingBuffer.ts`, `historyStore.svelte.ts` |
+| Barebones core isolation | `jaxankey/Virtual-Game-Table` | Concept benchmark | `?mode=barebones` (`pluginHost.svelte.ts`), lazy routes/modals |
+| Local AI tool guardrails | `Lebbitheplow/open-game-master` | MIT pattern | `llmGuardrails.ts`, `ollamaBridge.svelte.ts` |

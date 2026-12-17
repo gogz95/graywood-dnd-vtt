@@ -10,24 +10,16 @@
   import PartyRosterView from '../lib/components/party/PartyRosterView.svelte';
   import EncounterDashboard from '../lib/components/dm/EncounterDashboard.svelte';
   import TacticalMat from '../lib/components/canvas/TacticalMat.svelte';
-  import AtlasMapView from '../lib/components/map/AtlasMapView.svelte';
-  import SettingsModal from '../lib/components/settings/SettingsModal.svelte';
   import FirstRunWizardModal from '../lib/components/modals/FirstRunWizardModal.svelte';
   import Header from '../lib/components/navigation/Header.svelte';
   import { uiStore } from '../lib/stores/uiStore.svelte';
-  import MapManagerModal from '../lib/components/map/MapManagerModal.svelte';
-  import ScenePickerModal from '../lib/components/navigation/ScenePickerModal.svelte';
-  import ImportExportModal from '../lib/components/navigation/ImportExportModal.svelte';
   import { ingestPipelineStore } from '../lib/services/ingest/ingestPipelineStore.svelte';
-  import ImageBrowserDrawer from '../lib/components/assets/ImageBrowserDrawer.svelte';
   import { assetBrowserStore } from '../lib/stores/assetBrowserStore.svelte';
-  import DropzoneImporter from '../lib/components/ingest/DropzoneImporter.svelte';
   import { campaignDirectoryStore } from '../lib/stores/campaignDirectoryStore.svelte';
   import type { UniversalIngestionReport } from '../lib/importers/universalIngestionEngine';
   import { importUniversalMap } from '../lib/services/mapImporter';
 
   import CommandPalette from '../lib/components/navigation/CommandPalette.svelte';
-  import HotkeysModal from '../lib/components/navigation/HotkeysModal.svelte';
   import { hotkeyManager } from '../lib/services/hotkeyManager';
   import { projectorStore } from '../lib/stores/projectorStore.svelte';
   import { canvasStore } from '../stores/canvasStore.svelte';
@@ -43,8 +35,6 @@
   import FloatingPanel from '../lib/components/ui/FloatingPanel.svelte';
   import { floatingWindowsStore } from '../lib/stores/floatingWindowsStore.svelte';
 
-  import PlayerCompanionPortalModal from '../lib/components/player/PlayerCompanionPortalModal.svelte';
-  import PairingModal from '../lib/components/setup/PairingModal.svelte';
   import { getLanIp } from '../lib/services/networkDiscovery';
 
 
@@ -122,6 +112,36 @@
     if (uiStore.activeView === 'compendium' || isCompendiumTrayOpen) {
       ensureLazy('compendiumBrowser', () => import('../lib/components/compendium/CompendiumBrowser.svelte'));
     }
+    if (activeTab === 'battlemat' && dmMapMode === 'atlas') {
+      ensureLazy('atlasMapView', () => import('../lib/components/map/AtlasMapView.svelte'));
+    }
+    if (uiStore.isSettingsOpen) {
+      ensureLazy('settingsModal', () => import('../lib/components/settings/SettingsModal.svelte'));
+    }
+    if (isPlayerPortalOpen) {
+      ensureLazy('playerPortalModal', () => import('../lib/components/player/PlayerCompanionPortalModal.svelte'));
+    }
+    if (isPairingModalOpen) {
+      ensureLazy('pairingModal', () => import('../lib/components/setup/PairingModal.svelte'));
+    }
+    if (isMapManagerOpen) {
+      ensureLazy('mapManagerModal', () => import('../lib/components/map/MapManagerModal.svelte'));
+    }
+    if (isScenePickerOpen) {
+      ensureLazy('scenePickerModal', () => import('../lib/components/navigation/ScenePickerModal.svelte'));
+    }
+    if (isImportExportOpen) {
+      ensureLazy('importExportModal', () => import('../lib/components/navigation/ImportExportModal.svelte'));
+    }
+    if (assetBrowserStore.isOpen) {
+      ensureLazy('imageBrowserDrawer', () => import('../lib/components/assets/ImageBrowserDrawer.svelte'));
+    }
+    if (isQuickIngestOpen) {
+      ensureLazy('dropzoneImporter', () => import('../lib/components/ingest/DropzoneImporter.svelte'));
+    }
+    if (isCheatSheetOpen) {
+      ensureLazy('hotkeysModal', () => import('../lib/components/navigation/HotkeysModal.svelte'));
+    }
     if (!pluginHost.isBarebonesMode) {
       ensureLazy('actionHotbar', () => import('../lib/components/navigation/ActionHotbar.svelte'));
       if (isBestiaryOpen) {
@@ -142,7 +162,7 @@
       if (physicalDiceService.currentPrompt) {
         ensureLazy('physicalDicePrompt', () => import('../lib/components/modals/PhysicalDicePromptModal.svelte'));
       }
-      if ($latestDiceRollStore || pendingDiceRoll !== null) {
+      if (latestDiceRollStore.current || pendingDiceRoll !== null) {
         ensureLazy('dice3DOverlay', () => import('../lib/components/dice/Dice3DOverlay.svelte'));
       }
       if (isNpcGeneratorOpen) {
@@ -517,7 +537,10 @@
         <!-- 🗺️ Tactical Mat PixiJS Canvas / Overland World Atlas -->
         <div class="absolute inset-0 {activeTab === 'battlemat' ? '' : 'hidden'}">
           {#if dmMapMode === 'atlas'}
-            <AtlasMapView isDm={true} />
+            {#if lazyLoaded.atlasMapView}
+              {@const AtlasMapViewComp = lazyLoaded.atlasMapView}
+              <AtlasMapViewComp isDm={true} />
+            {/if}
           {:else}
             <TacticalMat />
           {/if}
@@ -568,9 +591,18 @@
     <!-- Global Non-Blocking Floating Panels, Modals, and Overlays -->
     <BestiaryDrawerComp bind:isOpen={isBestiaryOpen} />
   {/if}
-  <SettingsModal bind:isOpen={uiStore.isSettingsOpen} />
-  <PlayerCompanionPortalModal bind:isOpen={isPlayerPortalOpen} />
-  <PairingModal bind:isOpen={isPairingModalOpen} />
+  {#if lazyLoaded.settingsModal}
+    {@const SettingsModalComp = lazyLoaded.settingsModal}
+    <SettingsModalComp bind:isOpen={uiStore.isSettingsOpen} />
+  {/if}
+  {#if lazyLoaded.playerPortalModal}
+    {@const PlayerPortalComp = lazyLoaded.playerPortalModal}
+    <PlayerPortalComp bind:isOpen={isPlayerPortalOpen} />
+  {/if}
+  {#if lazyLoaded.pairingModal}
+    {@const PairingModalComp = lazyLoaded.pairingModal}
+    <PairingModalComp bind:isOpen={isPairingModalOpen} />
+  {/if}
 
   {#if !pluginHost.isBarebonesMode}
     <FloatingPanel id="sources" title="Local Source Engine & Rulebook Explorer" icon="📚">
@@ -602,7 +634,10 @@
   <CommandPalette bind:isOpen={isCommandPaletteOpen} />
 
   <!-- Tactical DM Cheat Sheet & Shortcuts Modal (F1 / ?) -->
-  <HotkeysModal bind:isOpen={isCheatSheetOpen} />
+  {#if lazyLoaded.hotkeysModal}
+    {@const HotkeysModalComp = lazyLoaded.hotkeysModal}
+    <HotkeysModalComp bind:isOpen={isCheatSheetOpen} />
+  {/if}
 
   {#if !pluginHost.isBarebonesMode}
     <!-- Procedural 5e NPC Generator & Markov Name Engine Modal (Ctrl+Shift+N) -->
@@ -634,13 +669,22 @@
   <FirstRunWizardModal />
 
   <!-- Universal Map Manager Modal -->
-  <MapManagerModal bind:isOpen={isMapManagerOpen} />
+  {#if lazyLoaded.mapManagerModal}
+    {@const MapManagerComp = lazyLoaded.mapManagerModal}
+    <MapManagerComp bind:isOpen={isMapManagerOpen} />
+  {/if}
 
   <!-- Tactical Scene Picker Modal -->
-  <ScenePickerModal bind:isOpen={isScenePickerOpen} />
+  {#if lazyLoaded.scenePickerModal}
+    {@const ScenePickerComp = lazyLoaded.scenePickerModal}
+    <ScenePickerComp bind:isOpen={isScenePickerOpen} />
+  {/if}
 
   <!-- Campaign Vault & Ecosystem Migrations Modal -->
-  <ImportExportModal bind:isOpen={isImportExportOpen} />
+  {#if lazyLoaded.importExportModal}
+    {@const ImportExportComp = lazyLoaded.importExportModal}
+    <ImportExportComp bind:isOpen={isImportExportOpen} />
+  {/if}
 
   {#if !pluginHost.isBarebonesMode}
     <!-- Sandboxed Procedural Map Generator Hub Modal -->
@@ -663,10 +707,13 @@
   {/if}
 
   <!-- Campaign Image Browser Drawer (Maps, Tokens, Props, Handouts) -->
-  <ImageBrowserDrawer
-    bind:isOpen={assetBrowserStore.isOpen}
-    onClose={() => assetBrowserStore.close()}
-  />
+  {#if lazyLoaded.imageBrowserDrawer}
+    {@const ImageBrowserComp = lazyLoaded.imageBrowserDrawer}
+    <ImageBrowserComp
+      bind:isOpen={assetBrowserStore.isOpen}
+      onClose={() => assetBrowserStore.close()}
+    />
+  {/if}
 
   <!-- ═════════════════════════════════════════════════════════════════════════
        COMPENDIUM BROWSER SLIDE-OUT TRAY (Ctrl+B)
@@ -748,9 +795,12 @@
           </button>
         </div>
 
-        <DropzoneImporter
-          onComplete={handleQuickIngestComplete}
-        />
+        {#if lazyLoaded.dropzoneImporter}
+          {@const DropzoneImporterComp = lazyLoaded.dropzoneImporter}
+          <DropzoneImporterComp
+            onComplete={handleQuickIngestComplete}
+          />
+        {/if}
       </div>
     </div>
   {/if}

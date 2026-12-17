@@ -44,13 +44,13 @@
 - **Overland GIS Formats:** Native support for standard `.geojson` and `.json` region maps with interactive POI pins, settlement markers, and linked tactical battlemaps.
 
 ### 📽️ Decoupled Projector System
-- **Dual-Screen & HDMI Tabletop Casting:** Broadcasts sanitized player-facing maps to physical gaming tables and secondary monitors.
-- **Native Synchronization:** Utilizes browser `BroadcastChannel` (`graywood_vtt_channel` and `dnd_battlemat_sync`) for sub-millisecond multi-window sync (`TOKEN_MOVE`, `FOG_UPDATE`, `SHOW_HANDOUT`).
+- **Dual-Screen & HDMI Tabletop Casting:** Broadcasts sanitized player-facing maps to physical gaming tables and secondary monitors (`/projector`).
+- **Native Synchronization:** Utilizes browser `BroadcastChannel` (`vtt_projector_stream`, `graywood_vtt_channel`, `dnd_battlemat_sync`) and Axum WebSockets (`/ws`, `/ws/companion`) for sub-millisecond multi-window sync (`TOKEN_MOVE`, `FOG_UPDATE`, `SHOW_HANDOUT`).
 - *(See [docs/architecture/projector.md](docs/architecture/projector.md) for messaging protocols.)*
 
 ### 📜 Lore Chronicle & Parchment Studio
 - **Markdown & Table Rendering:** GFM-compliant markdown table parsing and formatted handouts.
-- **Wax Seal Customization & Security:** Stylized player handout presentation sanitized securely via DOMPurify.
+- **Wax Seal Customization & Security:** Stylized player handout presentation sanitized via the native HTML/URL sanitizer (`frontend/src/lib/utils/htmlSanitizer.ts`).
 
 ---
 
@@ -71,7 +71,7 @@
 │  │                                                                         │  │
 │  │   ┌───────────────────────┐            ┌────────────────────────────┐   │  │
 │  │   │   Dexie / IndexedDB   │            │   Embedded Axum Service    │   │  │
-│  │   │  (Compendium Storage) │            │   (HTTP & WebSocket :8080) │   │  │
+│  │   │  (Compendium Storage) │            │(HTTP & WS :4242, fall 4252)│   │  │
 │  │   └───────────────────────┘            └──────────────┬─────────────┘   │  │
 │  │                                                       │                 │  │
 │  │   ┌───────────────────────────────────────────────┐   │                 │  │
@@ -115,6 +115,20 @@ npm run tauri dev
 npm --prefix frontend run check
 cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+```
+
+### Routes, Hotkeys & Core vs. Addon Boundaries
+- **Ports:** Axum LAN HTTP/WS server binds `0.0.0.0:4242` (dynamic fallback `4242..=4252`); Vite dev server runs on `:5173` and proxies `/api`, `/assets`, `/plugins`, and `/ws`.
+- **Routes:** `/` (DM Workstation), `/projector` (Player/TV Display), `/play` (Desktop Player View), `/mobile` (Mobile Companion), `/portal` (PIN-authenticated Player Portal), and `/?mode=barebones` (core battlemat isolation: `0` addon/modal chunks loaded on boot, `0` `[data-addon]` DOM nodes).
+- **DM Hotkeys:** `F9` / `Ctrl+B` (Staging Curtain), `Ctrl+K` (Command Palette), `Alt+B` (Compendium Tray), `Ctrl+I` (Quick Ingest), `Ctrl+J` (Lore / Journal), `F1` / `?` (Shortcuts), `Ctrl+Shift+N/M/C/Q` (NPC / Merchant / Calendar / Quests).
+- **Addons:** Optional subsystems live under `frontend/src/plugins/` and are lazy-loaded only when enabled via Settings.
+
+### Self-Hosting (Docker + Nginx WebSocket Proxy)
+```bash
+# Build headless Axum server + static frontend and launch behind Nginx WebSocket proxy
+GRAYWOOD_SECRET_KEY="$(openssl rand -hex 32)" docker compose up -d --build
+# Persistent SQLite DB & assets stored in named volume `graywood_data` (`/data`)
+# Health endpoint: http://localhost:8080/api/health
 ```
 
 ---

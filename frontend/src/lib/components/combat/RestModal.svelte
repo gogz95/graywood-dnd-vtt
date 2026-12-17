@@ -27,7 +27,7 @@
   let isRolling = $state(false);
   let isExecuting = $state(false);
 
-  let character = $derived($characterStore);
+  let character = $derived(characterStore.current);
   let currentHp = $derived(character?.current_hp ?? 0);
   let maxHp = $derived(character?.max_hp ?? 1);
   let currentHd = $derived(character?.hit_dice_current ?? 0);

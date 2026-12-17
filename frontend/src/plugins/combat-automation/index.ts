@@ -108,6 +108,14 @@ export const combatAutomationPlugin: VttPlugin = {
         };
 
         // Render live floating Concentration toasts
+        function escHtml(raw: string): string {
+          return raw
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+        }
+
         function updateConcentrationToasts() {
           const prompts = concentrationAndRestEngine.pendingPrompts;
           if (prompts.length === 0) {
@@ -120,7 +128,7 @@ export const combatAutomationPlugin: VttPlugin = {
               (p) => `
               <div
                 class="px-3.5 py-2.5 rounded-lg bg-slate-900 border border-amber-500/80 shadow-2xl backdrop-blur-md flex flex-col gap-1.5 animate-bounce-once text-xs min-w-[260px]"
-                data-prompt-id="${p.id}"
+                data-prompt-id="${escHtml(p.id)}"
               >
                 <div class="flex items-center justify-between font-bold text-amber-300">
                   <span class="flex items-center gap-1.5">
@@ -130,19 +138,19 @@ export const combatAutomationPlugin: VttPlugin = {
                   <span class="font-mono text-white text-[11px] px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700">DC ${p.dc}</span>
                 </div>
                 <p class="text-[11px] text-slate-300">
-                  <span class="font-semibold text-white">${p.actorName}</span> took <span class="text-red-400 font-bold">${p.damageTaken}</span> damage while concentrating on <span class="italic text-slate-200">${p.spellName || 'spell'}</span>.
+                  <span class="font-semibold text-white">${escHtml(p.actorName)}</span> took <span class="text-red-400 font-bold">${p.damageTaken}</span> damage while concentrating on <span class="italic text-slate-200">${escHtml(p.spellName || 'spell')}</span>.
                 </p>
                 <div class="flex items-center gap-2 pt-1 border-t border-slate-800">
                   <button
                     class="btn-roll-save flex-1 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-[11px] transition cursor-pointer"
-                    data-id="${p.id}"
+                    data-id="${escHtml(p.id)}"
                     data-dc="${p.dc}"
                   >
                     Roll CON Save
                   </button>
                   <button
                     class="btn-drop flex-1 py-1 rounded bg-slate-800 hover:bg-red-900 text-slate-300 hover:text-white font-semibold text-[11px] transition border border-slate-700 cursor-pointer"
-                    data-id="${p.id}"
+                    data-id="${escHtml(p.id)}"
                   >
                     Drop Spell
                   </button>
@@ -152,14 +160,12 @@ export const combatAutomationPlugin: VttPlugin = {
             )
             .join('');
 
-          // Wire action buttons
+          // Wire action buttons to real CON save resolution
           toastContainer.querySelectorAll('.btn-roll-save').forEach((btn) => {
             (btn as HTMLButtonElement).onclick = () => {
               const id = btn.getAttribute('data-id');
-              const dc = btn.getAttribute('data-dc');
               if (id) {
-                context.rollDice('1d20', `CON Save vs DC ${dc}`);
-                concentrationAndRestEngine.resolvePrompt(id, true, context);
+                concentrationAndRestEngine.rollConcentrationSave(id, context);
                 updateConcentrationToasts();
               }
             };
