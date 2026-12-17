@@ -5,8 +5,32 @@ const BACKOFF_BASE_MS = 5_000;
 const BACKOFF_MAX_MS = 60_000;
 const DEFAULT_TIMEOUT_MS = 2_500;
 
+export type BackendStatus = 'unknown' | 'online' | 'offline';
+
 let consecutiveFailures = 0;
 let nextAllowedProbeAt = 0;
+let backendStatus: BackendStatus = 'unknown';
+const statusListeners = new Set<(status: BackendStatus) => void>();
+
+function notifyBackendStatus(next: BackendStatus): void {
+  if (backendStatus === next) return;
+  backendStatus = next;
+  for (const listener of statusListeners) {
+    listener(backendStatus);
+  }
+}
+
+export function getBackendStatus(): BackendStatus {
+  return backendStatus;
+}
+
+export function subscribeBackendHealth(listener: (status: BackendStatus) => void): () => void {
+  statusListeners.add(listener);
+  listener(backendStatus);
+  return () => {
+    statusListeners.delete(listener);
+  };
+}
 
 export function isBackendInCooldown(now = Date.now()): boolean {
   return consecutiveFailures > 0 && now < nextAllowedProbeAt;
@@ -20,15 +44,19 @@ export function recordBackendFailure(now = Date.now()): void {
   consecutiveFailures += 1;
   const backoff = Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * Math.pow(2, consecutiveFailures - 1));
   nextAllowedProbeAt = now + backoff;
+  notifyBackendStatus('offline');
 }
 
 export function recordBackendSuccess(): void {
   consecutiveFailures = 0;
   nextAllowedProbeAt = 0;
+  notifyBackendStatus('online');
 }
 
 export function resetBackendHealth(): void {
-  recordBackendSuccess();
+  consecutiveFailures = 0;
+  nextAllowedProbeAt = 0;
+  notifyBackendStatus('unknown');
 }
 
 export async function apiFetch(

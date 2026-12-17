@@ -73,6 +73,7 @@ pub struct AppState {
     pub lease_map: crate::state::lease::LeaseMap,
     pub epoch_buffer: crate::state::epoch::SharedEpochBuffer,
     pub curtain_active: Arc<std::sync::atomic::AtomicBool>,
+    pub bound_port: Arc<std::sync::atomic::AtomicU16>,
 }
 
 impl AppState {
@@ -94,7 +95,12 @@ impl AppState {
             lease_map: crate::state::lease::new_lease_map(),
             epoch_buffer: crate::state::epoch::new_epoch_buffer(),
             curtain_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            bound_port: Arc::new(std::sync::atomic::AtomicU16::new(4242)),
         }
+    }
+
+    pub fn active_port(&self) -> u16 {
+        self.bound_port.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Generates a tamper-proof HMAC-SHA256 signed session token for a claimed character.

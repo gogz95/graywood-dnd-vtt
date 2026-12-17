@@ -8,13 +8,13 @@ pub use routes::ws::WsEvent;
 pub use state::AppState;
 
 use axum::{
-    extract::{DefaultBodyLimit, State},
-    routing::{get, patch, post},
+    extract::{DefaultBodyLimit, OriginalUri, State},
+    routing::{any, get, patch, post},
     Router,
 };
 use tower_http::cors::{Any, CorsLayer};
 
-pub const DEFAULT_SERVER_ADDR: &str = "0.0.0.0:5174";
+pub const DEFAULT_SERVER_ADDR: &str = "0.0.0.0:4242";
 pub const LAN_ASSET_SERVER_ADDR: &str = "0.0.0.0:8080";
 
 /// Constructs the complete Axum Router with all endpoints, CORS, and WebSocket hub.
@@ -259,6 +259,9 @@ pub fn create_router(state: AppState) -> Router {
             "/api/system/connection-info",
             get(routes::system::get_connection_info),
         )
+        // Return structured 404 JSON for unknown /api/* routes instead of SPA HTML
+        .route("/api", any(api_not_found_handler))
+        .route("/api/*path", any(api_not_found_handler))
         // Catch-all fallback for client-side routing
         .fallback(routes::assets::serve_index)
         .layer(DefaultBodyLimit::max(250 * 1024 * 1024))
@@ -290,12 +293,16 @@ pub async fn run_server(
     state: AppState,
     _bind_addr: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let (listener, port) = bind_dynamic_listener(4242, 4252).await?;
+    state
+        .bound_port
+        .store(port, std::sync::atomic::Ordering::Relaxed);
+
     // Clone the Arc and ws_sender before state is moved into create_router.
     let lease_map = state.lease_map.clone();
     let ws_sender = state.ws_sender.clone();
     let router = create_router(state);
 
-    let (listener, port) = bind_dynamic_listener(4242, 4252).await?;
     let port_file = std::env::temp_dir().join("graywood.port");
     let _ = std::fs::write(&port_file, port.to_string());
     println!(
@@ -310,6 +317,18 @@ pub async fn run_server(
     let _ = std::fs::remove_file(&port_file);
     res?;
     Ok(())
+}
+
+async fn api_not_found_handler(
+    OriginalUri(uri): OriginalUri,
+) -> (axum::http::StatusCode, axum::Json<serde_json::Value>) {
+    (
+        axum::http::StatusCode::NOT_FOUND,
+        axum::Json(serde_json::json!({
+            "error": "not_found",
+            "path": uri.path()
+        })),
+    )
 }
 
 async fn upload_asset_handler(
@@ -708,6 +727,27 @@ mod tests {
         let body = to_bytes(response.into_body(), 1024 * 64).await.unwrap();
         let html = String::from_utf8(body.to_vec()).unwrap();
         assert!(html.contains("Graywood VTT") || html.contains("0.0.0.0:5174"));
+    }
+
+    #[tokio::test]
+    async fn test_unknown_api_returns_404_json() {
+        let (app, _) = setup_test_app();
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/does-not-exist/probe")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body = to_bytes(response.into_body(), 1024 * 64).await.unwrap();
+        let json: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "not_found");
+        assert_eq!(json["path"], "/api/does-not-exist/probe");
     }
 
     #[tokio::test]

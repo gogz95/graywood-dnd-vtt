@@ -45,7 +45,6 @@
 
   import PlayerCompanionPortalModal from '../lib/components/player/PlayerCompanionPortalModal.svelte';
   import PairingModal from '../lib/components/setup/PairingModal.svelte';
-  import JoinQrModal from '../lib/components/network/JoinQrModal.svelte';
   import { getLanIp } from '../lib/services/networkDiscovery';
 
 
@@ -444,6 +443,20 @@
   });
 </script>
 
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape') {
+      if (isQuickIngestOpen) {
+        e.preventDefault();
+        isQuickIngestOpen = false;
+      } else if (isCompendiumTrayOpen) {
+        e.preventDefault();
+        isCompendiumTrayOpen = false;
+      }
+    }
+  }}
+/>
+
 <div class="h-screen w-screen bg-slate-950 text-slate-100 flex flex-col font-sans select-none overflow-hidden">
 
   <!-- ═════════════════════════════════════════════════════════════════════════
@@ -558,7 +571,6 @@
   <SettingsModal bind:isOpen={uiStore.isSettingsOpen} />
   <PlayerCompanionPortalModal bind:isOpen={isPlayerPortalOpen} />
   <PairingModal bind:isOpen={isPairingModalOpen} />
-  <JoinQrModal bind:isOpen={isPairingModalOpen} />
 
   {#if !pluginHost.isBarebonesMode}
     <FloatingPanel id="sources" title="Local Source Engine & Rulebook Explorer" icon="📚">

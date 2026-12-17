@@ -92,6 +92,34 @@ export default defineConfig({
           });
         },
       },
+      '/assets': {
+        target: 'http://127.0.0.1:4242',
+        changeOrigin: true,
+        timeout: 120000,
+        configure: (proxy) => {
+          proxy.on('error', (err, _req, res) => {
+            logOfflineProxyOnce('/assets', err.message);
+            if (res && 'writeHead' in res && !res.headersSent) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'backend_offline' }));
+            }
+          });
+        },
+      },
+      '/plugins': {
+        target: 'http://127.0.0.1:4242',
+        changeOrigin: true,
+        timeout: 120000,
+        configure: (proxy) => {
+          proxy.on('error', (err, _req, res) => {
+            logOfflineProxyOnce('/plugins', err.message);
+            if (res && 'writeHead' in res && !res.headersSent) {
+              res.writeHead(503, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ error: 'backend_offline' }));
+            }
+          });
+        },
+      },
       '/ws': {
         target: 'ws://127.0.0.1:4242',
         ws: true,

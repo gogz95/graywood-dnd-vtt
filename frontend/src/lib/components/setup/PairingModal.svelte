@@ -98,6 +98,13 @@
   });
 </script>
 
+<svelte:window onkeydown={(e) => {
+  if (isOpen && e.key === 'Escape') {
+    e.preventDefault();
+    onClose();
+  }
+}} />
+
 {#if isOpen}
   <div
     class="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200"

@@ -321,7 +321,20 @@
     const hr = Math.floor(min / 60);
     return `${hr}h ago`;
   }
+  function handleWindowKeyDown(e: KeyboardEvent) {
+    if (!isOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (showKbModal) {
+        showKbModal = false;
+      } else {
+        isOpen = false;
+      }
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeyDown} />
 
 {#if isOpen}
   <!-- Backdrop -->

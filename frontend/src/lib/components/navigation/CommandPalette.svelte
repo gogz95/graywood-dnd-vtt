@@ -8,6 +8,7 @@
   import { campaignDirectoryStore } from '../../stores/campaignDirectoryStore.svelte';
   import { combatStore } from '../../stores/combatStore.svelte';
   import { projectorStore } from '../../stores/projectorStore.svelte';
+  import { canvasStore } from '../../../stores/canvasStore.svelte';
   import { chatStore } from '../../stores/chatStore.svelte';
   import { audioEngine } from '../../audio/AudioEngine';
   import { uiStore } from '../../stores/uiStore.svelte';
@@ -40,6 +41,7 @@
   let results = $state<CommandItem[]>([]);
   let inputEl = $state<HTMLInputElement | null>(null);
   let inspectingMonster = $state<CompendiumMonster | null>(null);
+  let inspectingSpell = $state<CompendiumSpell | null>(null);
 
   export function open() {
     isOpen = true;
@@ -59,6 +61,18 @@
   });
 
   function handleKeyDown(e: KeyboardEvent) {
+    if (e.key === 'Escape') {
+      if (inspectingSpell) {
+        e.preventDefault();
+        inspectingSpell = null;
+        return;
+      }
+      if (inspectingMonster) {
+        e.preventDefault();
+        inspectingMonster = null;
+        return;
+      }
+    }
     if (!isOpen) return;
 
     if (e.key === 'Escape') {
@@ -126,7 +140,7 @@
       subtitle: 'Trigger warm ambient tavern soundscape & acoustic murmur',
       badge: 'Sound',
       action: () => {
-        window.dispatchEvent(new CustomEvent('vtt:play-preset-ambience', { detail: { id: 'amb-tavern' } }));
+        void audioEngine.playTrack('amb-tavern');
         audioEngine.triggerSfx('sfx-bell');
         close();
       }
@@ -139,8 +153,7 @@
       subtitle: 'Immediately cease looping ambience tracks and active SFX',
       badge: 'Mute',
       action: () => {
-        audioEngine.stopTrack();
-        window.dispatchEvent(new CustomEvent('vtt:stop-all-ambience'));
+        audioEngine.stopAll();
         close();
       }
     },
@@ -351,10 +364,16 @@
               subtitle: `Tactical Battlemap · ${map.grid.sizePx}px grid (${map.grid.type})`,
               badge: 'Battlemap',
               action: () => {
+                uiStore.setActiveView('canvas');
                 projectorStore.setActiveMap(map.id);
                 projectorStore.setCastingSource('battlemap');
                 localStorage.setItem('vtt_active_battlemap_id', map.id);
-                window.dispatchEvent(new CustomEvent('vtt:select-map', { detail: { id: map.id } }));
+                if (map.textureBlob) {
+                  const blobUrl = URL.createObjectURL(map.textureBlob);
+                  canvasStore.setBackgroundTexture(blobUrl);
+                } else if (typeof (map as unknown as { imageUrl?: unknown }).imageUrl === 'string') {
+                  canvasStore.setBackgroundTexture((map as unknown as { imageUrl: string }).imageUrl);
+                }
                 close();
               }
             });
@@ -373,7 +392,9 @@
               subtitle: `Campaign Asset: ${file}`,
               badge: 'File',
               action: () => {
-                window.dispatchEvent(new CustomEvent('vtt:load-map-asset', { detail: { path: file } }));
+                uiStore.setActiveView('canvas');
+                const encodedPath = file.replace(/\\/g, '/').split('/').map(encodeURIComponent).join('/');
+                canvasStore.setBackgroundTexture(`/api/campaign/assets/${encodedPath}`);
                 close();
               }
             });
@@ -594,6 +615,50 @@
         </button>
       </div>
       <StatblockView monster={inspectingMonster} />
+    </div>
+  </div>
+{/if}
+
+<!-- Standalone Spell Inspection Modal -->
+{#if inspectingSpell}
+  <div
+    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-100"
+    role="presentation"
+    onclick={() => (inspectingSpell = null)}
+  >
+    <div
+      class="w-full max-w-xl max-h-[85vh] bg-slate-900 border border-indigo-500/40 rounded-2xl shadow-2xl overflow-y-auto p-5 text-slate-100 space-y-3"
+      role="dialog"
+      tabindex="-1"
+      aria-label="{inspectingSpell.name} Spell"
+      onclick={(e) => e.stopPropagation()}
+      onkeydown={(e) => e.stopPropagation()}
+    >
+      <div class="flex justify-between items-start gap-3 border-b border-slate-800 pb-3">
+        <div>
+          <h2 class="text-base font-black text-indigo-300 uppercase tracking-wider">
+            {inspectingSpell.name}
+          </h2>
+          <p class="text-xs text-slate-400">
+            {inspectingSpell.level === 0 ? 'Cantrip' : `Level ${inspectingSpell.level}`} {inspectingSpell.school}
+          </p>
+        </div>
+        <button
+          type="button"
+          onclick={() => (inspectingSpell = null)}
+          class="p-1 rounded text-slate-400 hover:text-white"
+          aria-label="Close Spell Modal"
+        >
+          ✕
+        </button>
+      </div>
+      <div class="grid grid-cols-2 gap-2 text-xs bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+        <div><span class="text-slate-500">Casting Time:</span> <span class="text-slate-200">{inspectingSpell.castingTime}</span></div>
+        <div><span class="text-slate-500">Range:</span> <span class="text-slate-200">{inspectingSpell.range}</span></div>
+        <div><span class="text-slate-500">Components:</span> <span class="text-slate-200">{inspectingSpell.components}</span></div>
+        <div><span class="text-slate-500">Duration:</span> <span class="text-slate-200">{inspectingSpell.duration}</span></div>
+      </div>
+      <p class="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap">{inspectingSpell.description}</p>
     </div>
   </div>
 {/if}

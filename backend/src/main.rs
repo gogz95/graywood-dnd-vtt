@@ -1,5 +1,6 @@
 use graywood_vtt_lib::{
-    configure_single_instance, init_database, run_server, AppState, DEFAULT_SERVER_ADDR,
+    configure_single_instance, init_database, resolve_campaign_db_path, run_server, AppState,
+    DEFAULT_SERVER_ADDR,
 };
 use std::path::{Path, PathBuf};
 
@@ -40,8 +41,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
 
-    let db_path = Path::new("campaign.db");
-    let conn = init_database(db_path)?;
+    let db_path = resolve_campaign_db_path();
+    let conn = init_database(&db_path)?;
     println!(
         "Database initialized and migrations verified at: {:?}",
         db_path

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import 'fake-indexeddb/auto';
 import { compendiumDb } from '../db/compendiumDb';
-import { seedSrdCompendiumIfEmpty, getCompendiumStats } from './srdSeedService';
+import { seedSrdCompendiumIfEmpty, hydrateSrdCompendium, getCompendiumStats } from './srdSeedService';
 
 describe('5e SRD 5.1 Indexed Compendium Store & Seeding Service', () => {
   beforeEach(async () => {
@@ -134,5 +134,22 @@ describe('5e SRD 5.1 Indexed Compendium Store & Seeding Service', () => {
     expect(stats3.totalSpells).toBe(stats1.totalSpells);
     expect(stats3.totalMonsters).toBe(stats1.totalMonsters);
     expect(stats3.totalItems).toBe(stats1.totalItems);
+  });
+
+  it('falls back cleanly to bundled SRD baseline when /data/srd/* returns 404 or HTML', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () =>
+      new Response('<!doctype html><html></html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html' },
+      });
+    try {
+      const counts = await hydrateSrdCompendium(true);
+      expect(counts.monsters).toBeGreaterThan(0);
+      expect(counts.spells).toBeGreaterThan(0);
+      expect(counts.items).toBeGreaterThan(0);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
   });
 });

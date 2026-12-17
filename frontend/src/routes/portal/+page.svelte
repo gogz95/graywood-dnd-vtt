@@ -10,6 +10,8 @@
   import { loreGraphStore, type LoreEntity } from '$lib/stores/loreGraphStore.svelte';
   import WikilinkRenderer from '$lib/components/lore/WikilinkRenderer.svelte';
   import ConditionBadgeTooltip from '$lib/components/combat/ConditionBadgeTooltip.svelte';
+  import { campaignStore } from '$lib/stores/campaignStore.svelte';
+  import { safeStorageGetItem } from '$lib/utils/safeStorage';
 
   interface PortalToken {
     id: string;
@@ -30,8 +32,33 @@
   // Authentication state
   let isAuthenticated = $state(false);
   let enteredPin = $state('');
-  let expectedPin = $state('0000');
+  let expectedPin = $state(safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '1337');
   let authError = $state<string | null>(null);
+
+  function getValidPins(): Set<string> {
+    const valid = new Set<string>();
+    if (/^\d{4}$/.test(expectedPin)) valid.add(expectedPin);
+    const activePin = safeStorageGetItem('vtt_active_pin');
+    if (activePin && /^\d{4}$/.test(activePin)) valid.add(activePin);
+    if (campaignStore.masterPin && /^\d{4}$/.test(campaignStore.masterPin)) {
+      valid.add(campaignStore.masterPin);
+    }
+    try {
+      const rawRoster = safeStorageGetItem('vtt_party_roster');
+      if (rawRoster) {
+        const parsed = JSON.parse(rawRoster);
+        if (Array.isArray(parsed)) {
+          for (const member of parsed) {
+            const memberPin = String(member?.pin ?? '').trim();
+            if (/^\d{4}$/.test(memberPin)) valid.add(memberPin);
+          }
+        }
+      }
+    } catch {
+      // Ignore malformed roster JSON
+    }
+    return valid;
+  }
 
   // Synchronized battlemat state
   let mapImageUrl = $state<string>('');
@@ -366,7 +393,7 @@
   // ── Authentication & Connection ─────────────────────────────────────────────
   function verifyPin() {
     const trimmed = enteredPin.trim();
-    if (trimmed === expectedPin || trimmed.length === 4) {
+    if (/^\d{4}$/.test(trimmed) && getValidPins().has(trimmed)) {
       isAuthenticated = true;
       authError = null;
       syncClient.connect(window.location.hostname || 'localhost');
@@ -376,6 +403,7 @@
   }
 
   onMount(() => {
+    expectedPin = safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '1337';
     // Check for PIN in query parameters (e.g. /portal?pin=1357)
     const params = new URLSearchParams(window.location.search);
     const pinParam = params.get('pin');

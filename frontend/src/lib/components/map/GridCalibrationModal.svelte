@@ -20,7 +20,17 @@
     onApply(config);
     isOpen = false;
   }
+
+  function handleWindowKeyDown(e: KeyboardEvent) {
+    if (!isOpen) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      isOpen = false;
+    }
+  }
 </script>
+
+<svelte:window onkeydown={handleWindowKeyDown} />
 
 {#if isOpen}
   <div

@@ -117,6 +117,13 @@
   }
 </script>
 
+<svelte:window onkeydown={(e) => {
+  if (isOpen && e.key === 'Escape') {
+    e.preventDefault();
+    onClose();
+  }
+}} />
+
 {#if isOpen}
   <!-- Backdrop -->
   <div

@@ -1,9 +1,10 @@
+use crate::db::resolve_campaign_db_path;
 use crate::migrations::export_campaign_archive;
 use crate::server::error::ServerError;
 use crate::server::state::AppState;
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Deserialize)]
 pub struct ExportArchiveRequest {
@@ -34,11 +35,10 @@ pub async fn export_archive(
 
     let target_path = PathBuf::from(&out_path_str);
 
-    // Default db path if not configured
-    let db_path = Path::new("campaign.db");
+    let db_path = resolve_campaign_db_path();
     let assets_dir = &state.assets_dir;
 
-    export_campaign_archive(db_path, assets_dir, &target_path)
+    export_campaign_archive(&db_path, assets_dir, &target_path)
         .map_err(|e| ServerError::Internal(format!("Failed to export campaign archive: {}", e)))?;
 
     Ok(Json(ExportArchiveResponse {
@@ -55,7 +55,7 @@ pub struct NetworkInfoResponse {
 }
 
 /// GET /api/system/network-info
-pub async fn get_network_info() -> Json<NetworkInfoResponse> {
+pub async fn get_network_info(State(state): State<AppState>) -> Json<NetworkInfoResponse> {
     let local_ip = match std::net::UdpSocket::bind("0.0.0.0:0") {
         Ok(socket) => match socket.connect("8.8.8.8:80") {
             Ok(()) => socket
@@ -69,6 +69,6 @@ pub async fn get_network_info() -> Json<NetworkInfoResponse> {
 
     Json(NetworkInfoResponse {
         ip: local_ip,
-        port: 5174,
+        port: state.active_port(),
     })
 }

@@ -9,6 +9,30 @@ use tokio::sync::{mpsc, oneshot};
 pub mod migrations;
 pub use migrations::{get_user_version, run_atomic_migrations, MigrationStep, MIGRATIONS};
 
+/// Resolves the canonical SQLite database path consistently regardless of whether the process
+/// starts from the repository root (`src-tauri/campaign.db`), `src-tauri/` (`campaign.db`), or
+/// overrides via `GRAYWOOD_DB_PATH`.
+pub fn resolve_campaign_db_path() -> PathBuf {
+    if let Ok(override_path) = std::env::var("GRAYWOOD_DB_PATH") {
+        let trimmed = override_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    let repo_root_db = Path::new("src-tauri/campaign.db");
+    if repo_root_db.exists() {
+        return repo_root_db.to_path_buf();
+    }
+    let local_db = Path::new("campaign.db");
+    if local_db.exists() {
+        return local_db.to_path_buf();
+    }
+    if Path::new("src-tauri").is_dir() {
+        return repo_root_db.to_path_buf();
+    }
+    local_db.to_path_buf()
+}
+
 /// Configures SQLite WAL mode, synchronous=NORMAL, busy_timeout=5000, and foreign_keys=ON.
 pub fn apply_wal_pragmas(conn: &Connection) -> rusqlite::Result<()> {
     let _: Result<String, _> = conn.query_row("PRAGMA journal_mode = WAL;", [], |r| r.get(0));

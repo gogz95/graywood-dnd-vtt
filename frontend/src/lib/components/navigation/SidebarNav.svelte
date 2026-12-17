@@ -25,6 +25,11 @@
   import { compendiumStore } from '../../stores/compendiumStore.svelte';
   import { ingestPipelineStore } from '../../services/ingest/ingestPipelineStore.svelte';
   import { assetBrowserStore } from '../../stores/assetBrowserStore.svelte';
+  import {
+    getBackendStatus,
+    subscribeBackendHealth,
+    type BackendStatus,
+  } from '../../network/backendHealth';
 
   let {
     activeTab = $bindable<DmTab>('party'),
@@ -113,6 +118,7 @@
 
   // Screen Real Estate: Docked icon-rail mode vs. fully expanded navigation panel
   let isCollapsed = $state(false);
+  let backendStatus = $state<BackendStatus>(getBackendStatus());
 
   // Active leaf identifier for highlighted route state
   let activeItemId = $state<string>('canvas:battlemaps');
@@ -239,6 +245,9 @@
         isCollapsed = savedCollapsed === 'true';
       }
     }
+    return subscribeBackendHealth((status) => {
+      backendStatus = status;
+    });
   });
 
   function toggleSidebarCollapse() {
@@ -372,9 +381,6 @@
 
       case 'compendium:ingest':
         ingestPipelineStore.openModal();
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new CustomEvent('vtt:open-ingest-modal'));
-        }
         break;
 
       case 'party:characters':
@@ -537,7 +543,13 @@
     {#if !isCollapsed}
       <div class="flex items-center justify-between px-1 py-1">
         <span class="text-[10px] font-mono uppercase tracking-wider text-slate-500">Quick Access</span>
-        <span class="text-[10px] font-mono text-emerald-400/80">ONLINE</span>
+        {#if backendStatus === 'online'}
+          <span class="text-[10px] font-mono text-emerald-400/80" title="Local Rust backend connected">ONLINE</span>
+        {:else if backendStatus === 'offline'}
+          <span class="text-[10px] font-mono text-amber-400/80" title="Running in browser-local mode (backend offline)">OFFLINE</span>
+        {:else}
+          <span class="text-[10px] font-mono text-slate-400/80" title="Local-first mode">LOCAL</span>
+        {/if}
       </div>
       <div class="grid grid-cols-4 gap-1">
         <button

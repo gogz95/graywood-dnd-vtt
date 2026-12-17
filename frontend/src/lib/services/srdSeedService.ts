@@ -368,6 +368,11 @@ async function fetchSrdBundle(url: string): Promise<Record<string, unknown>[]> {
       console.warn(`[srdSeedService] SRD bundle ${url} unavailable (HTTP ${res.status}).`);
       return [];
     }
+    const contentType = res.headers?.get?.('content-type') ?? '';
+    if (contentType && !contentType.includes('application/json') && !contentType.includes('text/json')) {
+      console.warn(`[srdSeedService] SRD bundle ${url} returned non-JSON content-type (${contentType}).`);
+      return [];
+    }
     const json: unknown = await res.json();
     const list = Array.isArray(json)
       ? json
@@ -409,7 +414,24 @@ async function runSrdHydration(force: boolean): Promise<{ monsters: number; spel
   ]);
 
   if (rawMonsters.length + rawSpells.length + rawItems.length === 0) {
-    throw new Error('No SRD bundles found under /data/srd/ (monsters.json, spells.json, items.json).');
+    setHydrationStatus({ phase: 'normalizing', progress: 0.45, message: 'Hydrating bundled SRD 5.1 baseline…' });
+    const seedRes = await seedSrdCompendiumIfEmpty(true);
+    if (!seedRes.seeded && seedRes.monstersCount + seedRes.spellsCount + seedRes.itemsCount === 0) {
+      throw new Error(seedRes.reason || 'Failed to hydrate SRD 5.1 baseline.');
+    }
+    const counts = {
+      monsters: seedRes.monstersCount,
+      spells: seedRes.spellsCount,
+      items: seedRes.itemsCount,
+    };
+    setHydrationStatus({
+      phase: 'done',
+      isLoading: false,
+      progress: 1,
+      message: `SRD 5.1 hydrated from bundled baseline: ${counts.monsters} monsters, ${counts.spells} spells, ${counts.items} items.`,
+      counts,
+    });
+    return counts;
   }
 
   setHydrationStatus({ phase: 'normalizing', progress: 0.5, message: 'Normalizing SRD entries…' });

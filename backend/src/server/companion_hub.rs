@@ -1098,7 +1098,7 @@ pub async fn get_companion_network_info(
     State(state): State<AppState>,
 ) -> Json<CompanionNetworkInfoResponse> {
     let host_ip = get_local_ip();
-    let port = 5174;
+    let port = state.active_port();
     let active_pin = state.companion_hub.table_pin.read().await.clone();
     let connection_url = format!("http://{}:{}/mobile?pin={}", host_ip, port, active_pin);
 

@@ -23,7 +23,7 @@ pub use commands::{
     IngestScanResult, IngestedFileEntry, RollableTableRecord, SaveMapVectorRequest, SeedCompendiumResult,
     SyncPartyRestPayload, TableEntry, TableProvenance, WallColliderPayload, WorkspaceConfig, WorkspaceMetadata,
 };
-pub use db::{configure_and_migrate, init_database, init_in_memory_db};
+pub use db::{configure_and_migrate, init_database, init_in_memory_db, resolve_campaign_db_path};
 pub use migrations::{export_campaign_archive, run_versioned_migrations};
 pub use models::*;
 pub use server::{

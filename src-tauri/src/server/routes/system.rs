@@ -25,25 +25,9 @@ pub fn get_local_lan_ip() -> Option<String> {
 }
 
 /// GET /api/system/connection-info
-pub async fn get_connection_info(State(_state): State<AppState>) -> Json<ConnectionInfoResponse> {
+pub async fn get_connection_info(State(state): State<AppState>) -> Json<ConnectionInfoResponse> {
     let lan_ip = get_local_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
-
-    // Read the active port from the temporary file recorded on server startup,
-    // defaulting to 4242 if not found.
-    let port = std::env::temp_dir()
-        .join("graywood.port")
-        .as_path()
-        .exists()
-        .then(|| {
-            std::fs::read_to_string(std::env::temp_dir().join("graywood.port"))
-                .ok()?
-                .trim()
-                .parse::<u16>()
-                .ok()
-        })
-        .flatten()
-        .unwrap_or(4242);
-
+    let port = state.active_port();
     let join_url = format!("http://{}:{}", lan_ip, port);
 
     Json(ConnectionInfoResponse {
