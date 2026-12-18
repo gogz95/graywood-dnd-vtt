@@ -150,21 +150,73 @@ pub async fn list_campaign_assets_route(
     Ok(Json(files))
 }
 
+fn validate_relative_subpath(rel: &str) -> Result<PathBuf, &'static str> {
+    let trimmed = rel.trim().trim_start_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.contains('\0') {
+        return Err("Invalid empty or malformed relative path");
+    }
+    let normalized = trimmed.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+            return Err("Path traversal or invalid segment rejected");
+        }
+        out.push(seg);
+    }
+    if out.as_os_str().is_empty() {
+        return Err("Invalid empty path");
+    }
+    Ok(out)
+}
+
+fn validate_single_filename(name: &str) -> Result<&str, &'static str> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.contains(':')
+    {
+        return Err("Invalid filename");
+    }
+    Ok(trimmed)
+}
+
+fn is_zip_magic(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && ((bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04)
+            || (bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x05 && bytes[3] == 0x06))
+}
+
 pub async fn serve_campaign_asset(
     State(state): State<AppState>,
     Path(path): Path<String>,
 ) -> Result<impl axum::response::IntoResponse, StatusCode> {
+    let rel_path = validate_relative_subpath(&path).map_err(|_| StatusCode::FORBIDDEN)?;
     let guard = state.campaign_dir.read().await;
     let base_dir = guard.clone().unwrap_or_else(|| state.assets_dir.clone());
-    let full_path = base_dir.join(&path);
+    let full_path = base_dir.join(rel_path);
 
     if !full_path.exists() || !full_path.is_file() {
         return Err(StatusCode::NOT_FOUND);
     }
 
-    match std::fs::read(&full_path) {
+    let canonical_base = base_dir
+        .canonicalize()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let canonical_full = full_path
+        .canonicalize()
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if !canonical_full.starts_with(&canonical_base) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    match std::fs::read(&canonical_full) {
         Ok(bytes) => {
-            let mime = mime_guess::from_path(&full_path)
+            let mime = mime_guess::from_path(&canonical_full)
                 .first_or_octet_stream()
                 .to_string();
             let mut headers = axum::http::HeaderMap::new();
@@ -243,16 +295,61 @@ pub async fn save_campaign_asset(
     State(state): State<AppState>,
     Json(payload): Json<SaveAssetRequest>,
 ) -> (StatusCode, Json<SaveAssetResponse>) {
-    let guard = state.campaign_dir.read().await;
-    let base_dir = guard.clone().unwrap_or_else(|| state.assets_dir.clone());
-    let target_dir = base_dir.join(&payload.subfolder);
-    if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
+    const MAX_SAVE_ASSET_BYTES: usize = 100 * 1024 * 1024;
+    const ALLOWED_SUBFOLDERS: &[&str] = &[
+        "maps",
+        "tokens",
+        "audio",
+        "models",
+        "Ingest/Source material",
+        "compendiums",
+    ];
+    const BLOCKED_EXTENSIONS: &[&str] = &[
+        "exe", "dll", "bat", "cmd", "ps1", "sh", "html", "htm", "svg", "js", "mjs", "cjs", "php",
+        "wasm",
+    ];
+
+    let subfolder_norm = payload.subfolder.trim().replace('\\', "/");
+    if !ALLOWED_SUBFOLDERS.contains(&subfolder_norm.as_str()) {
         return (
-            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::BAD_REQUEST,
             Json(SaveAssetResponse {
                 success: false,
                 url: None,
-                error: Some(format!("Failed to create folder: {}", e)),
+                error: Some(format!(
+                    "Unsupported asset subfolder '{}'",
+                    payload.subfolder
+                )),
+            }),
+        );
+    }
+
+    let safe_filename = match validate_single_filename(&payload.filename) {
+        Ok(f) => f,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(SaveAssetResponse {
+                    success: false,
+                    url: None,
+                    error: Some(err.to_string()),
+                }),
+            );
+        }
+    };
+
+    let ext = StdPath::new(safe_filename)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if BLOCKED_EXTENSIONS.contains(&ext.as_str()) {
+        return (
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            Json(SaveAssetResponse {
+                success: false,
+                url: None,
+                error: Some(format!("Rejected disallowed file extension '.{}'", ext)),
             }),
         );
     }
@@ -277,7 +374,117 @@ pub async fn save_campaign_asset(
         }
     };
 
-    let file_path = target_dir.join(&payload.filename);
+    if bytes.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(SaveAssetResponse {
+                success: false,
+                url: None,
+                error: Some("Asset payload is empty".to_string()),
+            }),
+        );
+    }
+    if bytes.len() > MAX_SAVE_ASSET_BYTES {
+        return (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            Json(SaveAssetResponse {
+                success: false,
+                url: None,
+                error: Some("Asset payload exceeds 100 MiB limit".to_string()),
+            }),
+        );
+    }
+
+    if matches!(
+        subfolder_norm.as_str(),
+        "maps" | "tokens" | "audio" | "models"
+    ) {
+        if let Err((status, msg)) =
+            crate::api::assets::validate_upload_magic(&bytes, &subfolder_norm)
+        {
+            return (
+                status,
+                Json(SaveAssetResponse {
+                    success: false,
+                    url: None,
+                    error: Some(msg),
+                }),
+            );
+        }
+    } else {
+        let is_pdf = bytes.starts_with(b"%PDF-");
+        let is_media = crate::api::assets::detect_magic_extension(&bytes).is_some();
+        let is_valid_json = serde_json::from_slice::<serde_json::Value>(&bytes).is_ok();
+        let is_safe_text = matches!(ext.as_str(), "md" | "txt" | "csv" | "jsonl")
+            && std::str::from_utf8(&bytes).is_ok()
+            && !bytes.contains(&0);
+        if !(is_pdf || is_media || is_valid_json || is_safe_text) {
+            return (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                Json(SaveAssetResponse {
+                    success: false,
+                    url: None,
+                    error: Some("Rejected unverified binary or spoofed asset payload".to_string()),
+                }),
+            );
+        }
+    }
+
+    let rel_subpath = match validate_relative_subpath(&subfolder_norm) {
+        Ok(p) => p,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(SaveAssetResponse {
+                    success: false,
+                    url: None,
+                    error: Some(err.to_string()),
+                }),
+            );
+        }
+    };
+
+    let guard = state.campaign_dir.read().await;
+    let base_dir = guard.clone().unwrap_or_else(|| state.assets_dir.clone());
+    if let Err(e) = tokio::fs::create_dir_all(&base_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(SaveAssetResponse {
+                success: false,
+                url: None,
+                error: Some(format!("Failed to create campaign root: {}", e)),
+            }),
+        );
+    }
+    let target_dir = base_dir.join(rel_subpath);
+    if let Err(e) = tokio::fs::create_dir_all(&target_dir).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(SaveAssetResponse {
+                success: false,
+                url: None,
+                error: Some(format!("Failed to create folder: {}", e)),
+            }),
+        );
+    }
+
+    let (canonical_base, canonical_target) =
+        match (base_dir.canonicalize(), target_dir.canonicalize()) {
+            (Ok(b), Ok(t)) if t.starts_with(&b) => (b, t),
+            _ => {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(SaveAssetResponse {
+                        success: false,
+                        url: None,
+                        error: Some("Asset path escaped campaign directory".to_string()),
+                    }),
+                );
+            }
+        };
+    let _ = canonical_base;
+
+    let file_path = canonical_target.join(safe_filename);
     if let Err(e) = tokio::fs::write(&file_path, bytes).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -289,10 +496,7 @@ pub async fn save_campaign_asset(
         );
     }
 
-    let url = format!(
-        "/api/campaign/assets/{}/{}",
-        payload.subfolder, payload.filename
-    );
+    let url = format!("/api/campaign/assets/{}/{}", subfolder_norm, safe_filename);
     (
         StatusCode::OK,
         Json(SaveAssetResponse {
@@ -760,13 +964,40 @@ pub async fn import_campaign_bundle(
     State(state): State<AppState>,
     Json(payload): Json<ImportCampaignBundleRequest>,
 ) -> Result<Json<ImportCampaignBundleResponse>, (StatusCode, String)> {
+    const MAX_ARCHIVE_BYTES: u64 = 250 * 1024 * 1024;
+    const MAX_ARCHIVE_ENTRIES: usize = 2000;
+    const MAX_ENTRY_BYTES: u64 = 100 * 1024 * 1024;
+    const MAX_TOTAL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
+    const MAX_DB_DUMP_BYTES: u64 = 25 * 1024 * 1024;
+
     // 1. Resolve archive input: from file path or base64 payload
+    let mut created_temp_file = false;
     let temp_archive_path = if let Some(ref archive_path) = payload.archive_path {
         let p = PathBuf::from(archive_path);
-        if !p.exists() {
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Directory traversal rejected in archive_path".to_string(),
+            ));
+        }
+        if !p.exists() || !p.is_file() {
             return Err((
                 StatusCode::NOT_FOUND,
                 format!("Archive file '{}' not found", archive_path),
+            ));
+        }
+        let meta = std::fs::metadata(&p).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed reading archive metadata: {}", e),
+            )
+        })?;
+        if meta.len() > MAX_ARCHIVE_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Archive exceeds 250 MiB limit".to_string(),
             ));
         }
         p
@@ -782,6 +1013,18 @@ pub async fn import_campaign_bundle(
                 format!("Invalid base64 archive: {}", e),
             )
         })?;
+        if (bytes.len() as u64) > MAX_ARCHIVE_BYTES {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Archive payload exceeds 250 MiB limit".to_string(),
+            ));
+        }
+        if !is_zip_magic(&bytes) {
+            return Err((
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "Invalid archive magic bytes: expected ZIP/GVTT container".to_string(),
+            ));
+        }
         let temp_path = std::env::temp_dir().join(format!(
             "import_{}_{}.gvtt",
             std::process::id(),
@@ -796,6 +1039,7 @@ pub async fn import_campaign_bundle(
                 format!("Failed to write temp archive: {}", e),
             )
         })?;
+        created_temp_file = true;
         temp_path
     } else {
         return Err((
@@ -804,18 +1048,57 @@ pub async fn import_campaign_bundle(
         ));
     };
 
+    let mut archive_file = File::open(&temp_archive_path).map_err(|e| {
+        if created_temp_file {
+            let _ = std::fs::remove_file(&temp_archive_path);
+        }
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed opening archive: {}", e),
+        )
+    })?;
+    let mut magic_hdr = [0u8; 4];
+    let hdr_ok = archive_file.read_exact(&mut magic_hdr).is_ok() && is_zip_magic(&magic_hdr);
+    if !hdr_ok {
+        if created_temp_file {
+            let _ = std::fs::remove_file(&temp_archive_path);
+        }
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Invalid archive magic bytes: expected ZIP/GVTT container".to_string(),
+        ));
+    }
     let archive_file = File::open(&temp_archive_path).map_err(|e| {
+        if created_temp_file {
+            let _ = std::fs::remove_file(&temp_archive_path);
+        }
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed opening archive: {}", e),
         )
     })?;
     let mut zip = zip::ZipArchive::new(archive_file).map_err(|e| {
+        if created_temp_file {
+            let _ = std::fs::remove_file(&temp_archive_path);
+        }
         (
             StatusCode::BAD_REQUEST,
             format!("Invalid zip archive: {}", e),
         )
     })?;
+    if zip.len() > MAX_ARCHIVE_ENTRIES {
+        if created_temp_file {
+            let _ = std::fs::remove_file(&temp_archive_path);
+        }
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Archive entry count {} exceeds limit {}",
+                zip.len(),
+                MAX_ARCHIVE_ENTRIES
+            ),
+        ));
+    }
 
     // 2. Resolve destination campaign directory
     let campaign_name = payload.target_campaign_name.clone().unwrap_or_else(|| {
@@ -827,7 +1110,30 @@ pub async fn import_campaign_bundle(
     });
 
     let target_dir = if let Some(ref dir) = payload.target_directory {
-        PathBuf::from(dir)
+        let p = PathBuf::from(dir);
+        if p.components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            if created_temp_file {
+                let _ = std::fs::remove_file(&temp_archive_path);
+            }
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Directory traversal rejected in target_directory".to_string(),
+            ));
+        }
+        if p.is_relative() {
+            let campaigns_root = PathBuf::from("./campaigns");
+            std::fs::create_dir_all(&campaigns_root).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed creating campaigns root: {}", e),
+                )
+            })?;
+            campaigns_root.join(p)
+        } else {
+            p
+        }
     } else {
         let safe_name = campaign_name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
         PathBuf::from("./campaigns").join(safe_name)
@@ -852,11 +1158,12 @@ pub async fn import_campaign_bundle(
     })?;
 
     let mut files_extracted = 0;
+    let mut total_uncompressed: u64 = 0;
     let mut db_dump_data: Option<serde_json::Value> = None;
 
-    // 3. Extract all files with strict directory traversal prevention
+    // 3. Extract all files with strict directory traversal & zip-bomb prevention
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| {
+        let entry = zip.by_index(i).map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Zip read error: {}", e),
@@ -875,22 +1182,47 @@ pub async fn import_campaign_bundle(
                 ),
             ));
         }
+        let Some(enclosed) = entry.enclosed_name().map(|p| p.to_path_buf()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unsafe entry path in archive: '{}'", raw_name),
+            ));
+        };
 
         if raw_name == "db_dump.json" {
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf).map_err(|e| {
+            let read_len = entry
+                .take(MAX_DB_DUMP_BYTES + 1)
+                .read_to_end(&mut buf)
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed reading db_dump.json: {}", e),
+                    )
+                })?;
+            if (read_len as u64) > MAX_DB_DUMP_BYTES {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "db_dump.json exceeds 25 MiB limit".to_string(),
+                ));
+            }
+            let json = serde_json::from_slice::<serde_json::Value>(&buf).map_err(|e| {
                 (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed reading db_dump.json: {}", e),
+                    StatusCode::BAD_REQUEST,
+                    format!("Malformed db_dump.json schema: {}", e),
                 )
             })?;
-            if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&buf) {
-                db_dump_data = Some(json);
+            if !json.is_object() {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    "db_dump.json root must be a JSON object".to_string(),
+                ));
             }
+            db_dump_data = Some(json);
             continue;
         }
 
-        let out_path = canonical_target.join(&raw_name);
+        let out_path = canonical_target.join(&enclosed);
 
         // Double check out_path stays inside canonical_target
         if !out_path.starts_with(&canonical_target) {
@@ -901,10 +1233,32 @@ pub async fn import_campaign_bundle(
         }
 
         if entry.is_dir() {
-            let _ = std::fs::create_dir_all(&out_path);
+            std::fs::create_dir_all(&out_path).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed creating directory '{}': {}", raw_name, e),
+                )
+            })?;
         } else {
             if let Some(parent) = out_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed creating parent directory for '{}': {}", raw_name, e),
+                    )
+                })?;
+                let canon_parent = parent.canonicalize().map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed canonicalizing parent for '{}': {}", raw_name, e),
+                    )
+                })?;
+                if !canon_parent.starts_with(&canonical_target) {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        format!("Symlink/path escape detected for '{}'", raw_name),
+                    ));
+                }
             }
             let mut out_file = File::create(&out_path).map_err(|e| {
                 (
@@ -912,14 +1266,34 @@ pub async fn import_campaign_bundle(
                     format!("Failed creating extracted file: {}", e),
                 )
             })?;
-            std::io::copy(&mut entry, &mut out_file).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed extracting file '{}': {}", raw_name, e),
-                )
-            })?;
+            let copied = std::io::copy(&mut entry.take(MAX_ENTRY_BYTES + 1), &mut out_file)
+                .map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed extracting file '{}': {}", raw_name, e),
+                    )
+                })?;
+            if copied > MAX_ENTRY_BYTES {
+                let _ = std::fs::remove_file(&out_path);
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("Archive entry '{}' exceeds 100 MiB limit", raw_name),
+                ));
+            }
+            total_uncompressed = total_uncompressed.saturating_add(copied);
+            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED_BYTES {
+                let _ = std::fs::remove_file(&out_path);
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Archive total uncompressed size exceeds 500 MiB limit".to_string(),
+                ));
+            }
             files_extracted += 1;
         }
+    }
+
+    if created_temp_file {
+        let _ = std::fs::remove_file(&temp_archive_path);
     }
 
     // 4. Rehydrate SQLite tables from db_dump.json

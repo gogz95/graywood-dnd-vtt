@@ -252,6 +252,7 @@ pub struct WsQuery {
     pub role: Option<String>,
     pub session_id: Option<String>,
     pub user_id: Option<String>,
+    pub token: Option<String>,
 }
 
 pub(crate) fn build_state_snapshot(
@@ -629,11 +630,109 @@ pub(crate) async fn handle_auth_request(
     )
 }
 
+fn extract_origin_host(origin: &str) -> Option<&str> {
+    let rest = origin
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| origin.trim().strip_prefix("http://"))
+        .or_else(|| origin.trim().strip_prefix("tauri://"))?;
+    let authority = rest.split('/').next().unwrap_or(rest);
+    if authority.starts_with('[') {
+        authority.split(']').next().map(|h| &authority[..=h.len()])
+    } else {
+        Some(authority.split(':').next().unwrap_or(authority))
+    }
+}
+
+pub(crate) fn is_loopback_host(host: &str) -> bool {
+    let h = host
+        .trim()
+        .trim_start_matches('[')
+        .split(']')
+        .next()
+        .unwrap_or(host)
+        .split(':')
+        .next()
+        .unwrap_or(host)
+        .to_ascii_lowercase();
+    matches!(h.as_str(), "localhost" | "127.0.0.1" | "::1")
+}
+
+pub(crate) fn is_allowed_ws_origin(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin_raw) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return true;
+    };
+
+    if let Ok(allowed_env) = std::env::var("GRAYWOOD_ALLOWED_ORIGINS") {
+        let trimmed_env = allowed_env.trim();
+        if !trimmed_env.is_empty() {
+            return trimmed_env
+                .split(',')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .any(|allowed| allowed.eq_ignore_ascii_case(origin_raw));
+        }
+    }
+
+    if origin_raw.eq_ignore_ascii_case("tauri://localhost")
+        || origin_raw.eq_ignore_ascii_case("https://tauri.localhost")
+        || origin_raw.eq_ignore_ascii_case("http://tauri.localhost")
+    {
+        return true;
+    }
+
+    let Some(origin_host) = extract_origin_host(origin_raw) else {
+        return false;
+    };
+    if is_loopback_host(origin_host) {
+        return true;
+    }
+
+    if let Some(host_hdr) = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+    {
+        let req_host = if host_hdr.trim().starts_with('[') {
+            host_hdr
+                .trim()
+                .split(']')
+                .next()
+                .map(|h| &host_hdr.trim()[..=h.len()])
+                .unwrap_or(host_hdr.trim())
+        } else {
+            host_hdr.trim().split(':').next().unwrap_or(host_hdr.trim())
+        };
+        if origin_host.eq_ignore_ascii_case(req_host) {
+            return true;
+        }
+    }
+
+    if let Ok(ip) = origin_host.parse::<std::net::Ipv4Addr>() {
+        return ip.is_private() || ip.is_loopback();
+    }
+
+    false
+}
+
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     Query(query): Query<WsQuery>,
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
 ) -> Response {
+    if !is_allowed_ws_origin(&headers) {
+        use axum::response::IntoResponse;
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden WebSocket origin",
+        )
+            .into_response();
+    }
     ws.on_upgrade(move |socket| handle_socket(socket, state, query))
 }
 
@@ -712,6 +811,249 @@ fn sanitize_fog_for_player(fog: &serde_json::Value) -> serde_json::Value {
         }
         _ => fog.clone(),
     }
+}
+
+struct WhisperMeta<'a> {
+    recipient: &'a str,
+    recipient_name: &'a str,
+    sender_id: &'a str,
+    sender_name: &'a str,
+    is_secret: bool,
+}
+
+fn can_receive_whisper_fields(
+    meta: WhisperMeta<'_>,
+    is_dm: bool,
+    user_id: Option<&str>,
+    char_name: Option<&str>,
+) -> bool {
+    if meta.is_secret {
+        return is_dm;
+    }
+
+    let matches_identity = |target: &str| -> bool {
+        if target.is_empty() {
+            return false;
+        }
+        user_id
+            .map(str::trim)
+            .is_some_and(|u| !u.is_empty() && target.eq_ignore_ascii_case(u))
+            || char_name
+                .map(str::trim)
+                .is_some_and(|c| !c.is_empty() && target.eq_ignore_ascii_case(c))
+    };
+
+    let is_dm_alias = |target: &str| -> bool {
+        matches!(
+            target.to_ascii_lowercase().as_str(),
+            "dm" | "gm" | "dungeon master" | "owner_dm"
+        )
+    };
+
+    if is_dm
+        && (meta.recipient.is_empty()
+            || is_dm_alias(meta.recipient)
+            || is_dm_alias(meta.recipient_name)
+            || is_dm_alias(meta.sender_id)
+            || is_dm_alias(meta.sender_name))
+    {
+        return true;
+    }
+
+    matches_identity(meta.recipient)
+        || matches_identity(meta.recipient_name)
+        || matches_identity(meta.sender_id)
+        || matches_identity(meta.sender_name)
+}
+
+pub(crate) fn is_private_chat_struct(msg: &crate::server::companion_hub::ChatMessage) -> bool {
+    msg.recipient_id
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+}
+
+pub(crate) fn can_client_receive_chat_message(
+    msg: &crate::server::companion_hub::ChatMessage,
+    is_dm: bool,
+    user_id: Option<&str>,
+    char_name: Option<&str>,
+) -> bool {
+    let recipient = msg.recipient_id.as_deref().map(str::trim).unwrap_or("");
+    if recipient.is_empty() {
+        return true;
+    }
+    can_receive_whisper_fields(
+        WhisperMeta {
+            recipient,
+            recipient_name: "",
+            sender_id: msg.sender_id.trim(),
+            sender_name: msg.sender_name.trim(),
+            is_secret: false,
+        },
+        is_dm,
+        user_id,
+        char_name,
+    )
+}
+
+pub(crate) fn is_private_chat_message(msg: &serde_json::Value) -> bool {
+    let recipient = msg
+        .get("recipient_id")
+        .or_else(|| msg.get("recipientId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let channel = msg
+        .get("channel")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let is_secret = msg
+        .get("is_secret")
+        .or_else(|| msg.get("isSecret"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    !recipient.is_empty() || channel.eq_ignore_ascii_case("whisper") || is_secret
+}
+
+pub(crate) fn can_client_receive_private_message(
+    msg: &serde_json::Value,
+    is_dm: bool,
+    user_id: Option<&str>,
+    char_name: Option<&str>,
+) -> bool {
+    if !is_private_chat_message(msg) {
+        return true;
+    }
+
+    let is_secret = msg
+        .get("is_secret")
+        .or_else(|| msg.get("isSecret"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let recipient = msg
+        .get("recipient_id")
+        .or_else(|| msg.get("recipientId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let recipient_name = msg
+        .get("recipient_name")
+        .or_else(|| msg.get("recipientName"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let sender_id = msg
+        .get("sender_id")
+        .or_else(|| msg.get("senderId"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+    let sender_name = msg
+        .get("sender_name")
+        .or_else(|| msg.get("senderName"))
+        .or_else(|| msg.get("sender"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .unwrap_or("");
+
+    can_receive_whisper_fields(
+        WhisperMeta {
+            recipient,
+            recipient_name,
+            sender_id,
+            sender_name,
+            is_secret,
+        },
+        is_dm,
+        user_id,
+        char_name,
+    )
+}
+
+fn sanitize_custom_value_for_player(val: &serde_json::Value) -> Option<serde_json::Value> {
+    let obj = val.as_object()?;
+    if obj
+        .get("is_secret")
+        .or_else(|| obj.get("isSecret"))
+        .or_else(|| obj.get("dm_only"))
+        .or_else(|| obj.get("dmOnly"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || obj.get("layer").and_then(|v| v.as_str()) == Some("dm")
+    {
+        return None;
+    }
+
+    if let Some(msg_type) = obj.get("type").and_then(|v| v.as_str()) {
+        if matches!(
+            msg_type,
+            "DM_WHISPER" | "GM_ROLL" | "SECRET_ROLL" | "DM_NOTE"
+        ) {
+            return None;
+        }
+    }
+
+    let mut cleaned = serde_json::Map::new();
+    for (k, v) in obj {
+        match k.as_str() {
+            "dmNotes" | "dmSecrets" | "secretNotes" | "dm_notes" => continue,
+            "tokens" => {
+                if let Some(arr) = v.as_array() {
+                    let filtered: Vec<serde_json::Value> = arr
+                        .iter()
+                        .filter(|t| !is_token_secret(t))
+                        .cloned()
+                        .collect();
+                    cleaned.insert(k.clone(), serde_json::Value::Array(filtered));
+                    continue;
+                }
+            }
+            "drawings" => {
+                if let Some(arr) = v.as_array() {
+                    let filtered: Vec<serde_json::Value> = arr
+                        .iter()
+                        .filter(|d| !is_drawing_secret(d))
+                        .cloned()
+                        .collect();
+                    cleaned.insert(k.clone(), serde_json::Value::Array(filtered));
+                    continue;
+                }
+            }
+            "notes" => {
+                if let Some(arr) = v.as_array() {
+                    let filtered: Vec<serde_json::Value> =
+                        arr.iter().filter(|n| !is_note_secret(n)).cloned().collect();
+                    cleaned.insert(k.clone(), serde_json::Value::Array(filtered));
+                    continue;
+                }
+            }
+            "walls" | "doors" => {
+                if let Some(arr) = v.as_array() {
+                    let filtered: Vec<serde_json::Value> = arr
+                        .iter()
+                        .filter(|w| !is_wall_unrevealed_or_secret(w))
+                        .cloned()
+                        .collect();
+                    cleaned.insert(k.clone(), serde_json::Value::Array(filtered));
+                    continue;
+                }
+            }
+            "fog" | "fogOfWar" => {
+                cleaned.insert(k.clone(), sanitize_fog_for_player(v));
+                continue;
+            }
+            "payload" | "state" if v.is_object() => {
+                let sanitized_inner = sanitize_custom_value_for_player(v)?;
+                cleaned.insert(k.clone(), sanitized_inner);
+                continue;
+            }
+            _ => {}
+        }
+        cleaned.insert(k.clone(), v.clone());
+    }
+    Some(serde_json::Value::Object(cleaned))
 }
 
 pub fn sanitize_event_for_player(event: &WsEvent) -> Option<WsEvent> {
@@ -813,6 +1155,14 @@ pub fn sanitize_event_for_player(event: &WsEvent) -> Option<WsEvent> {
             scene_id: scene_id.clone(),
             fog: sanitize_fog_for_player(fog),
         }),
+        WsEvent::ChatMessage { message } => {
+            if is_private_chat_struct(message) {
+                None
+            } else {
+                Some(event.clone())
+            }
+        }
+        WsEvent::Custom(val) => sanitize_custom_value_for_player(val).map(WsEvent::Custom),
         _ => Some(event.clone()),
     }
 }
@@ -822,30 +1172,69 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
     let mut rx = state.ws_sender.subscribe();
     let (client_tx, mut client_rx) = tokio::sync::mpsc::channel::<Message>(64);
 
-    let initial_is_dm = match query.role.as_deref() {
-        Some("player") | Some("companion") | Some("spectator") | Some("display")
-        | Some("projector") => false,
-        Some("dm") | Some("owner_dm") | Some("assistant_dm") => true,
-        _ => {
-            if let Some(ref pin) = query.pin {
-                let conn = state.db.lock().await;
-                let is_player_pin = conn
-                    .prepare("SELECT 1 FROM characters WHERE pin = ?1 LIMIT 1")
-                    .ok()
-                    .map(|mut s| s.exists(rusqlite::params![pin.trim()]).unwrap_or(false))
-                    .unwrap_or(false);
-                !is_player_pin
-            } else {
-                true
+    let mut initial_is_dm = false;
+    let mut initial_user_id = query.user_id.or(query.session_id);
+    let mut initial_char_name: Option<String> = None;
+
+    if let Some(tok) = query
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if let Ok(sub) = state.verify_token(tok) {
+            initial_is_dm = sub == "dm-session";
+            initial_user_id = Some(sub);
+        }
+    } else if let Some(pin) = query
+        .pin
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let matched_char: Option<(String, String)> = {
+            let conn = state.db.lock().await;
+            conn.query_row(
+                "SELECT id, name FROM characters WHERE pin = ?1 LIMIT 1",
+                rusqlite::params![pin],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .ok()
+        };
+        if let Some((cid, cname)) = matched_char {
+            initial_is_dm = false;
+            initial_user_id = Some(cid);
+            initial_char_name = Some(cname);
+        } else {
+            let active_table_pin = state.companion_hub.table_pin.read().await.clone();
+            if pin == active_table_pin {
+                let dm_requested = !matches!(
+                    query.role.as_deref(),
+                    Some("player")
+                        | Some("companion")
+                        | Some("spectator")
+                        | Some("display")
+                        | Some("projector")
+                );
+                initial_is_dm = dm_requested;
+                initial_user_id = Some(if dm_requested {
+                    "dm-session".to_string()
+                } else {
+                    "table-session".to_string()
+                });
             }
         }
-    };
+    }
 
     let is_dm = Arc::new(AtomicBool::new(initial_is_dm));
     let is_dm_send = is_dm.clone();
-    let client_user_id = Arc::new(tokio::sync::RwLock::new(query.user_id.or(query.session_id)));
+    let client_user_id = Arc::new(tokio::sync::RwLock::new(initial_user_id));
+    let client_user_id_send = client_user_id.clone();
     let client_user_id_recv = client_user_id.clone();
     let client_user_id_cleanup = client_user_id.clone();
+    let client_char_name = Arc::new(tokio::sync::RwLock::new(initial_char_name));
+    let client_char_name_send = client_char_name.clone();
+    let client_char_name_recv = client_char_name.clone();
 
     let initial_curtain = state
         .curtain_active
@@ -881,6 +1270,36 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
                     match res {
                         Ok(event) => {
                             let client_is_dm = is_dm_send.load(Ordering::Relaxed);
+                            let uid_guard = client_user_id_send.read().await;
+                            let cname_guard = client_char_name_send.read().await;
+                            let allow_private = match &event {
+                                WsEvent::ChatMessage { message } => {
+                                    can_client_receive_chat_message(
+                                        message,
+                                        client_is_dm,
+                                        uid_guard.as_deref(),
+                                        cname_guard.as_deref(),
+                                    )
+                                }
+                                WsEvent::Custom(val)
+                                    if val.get("type").and_then(|t| t.as_str())
+                                        == Some("DM_WHISPER") =>
+                                {
+                                    can_client_receive_private_message(
+                                        val,
+                                        client_is_dm,
+                                        uid_guard.as_deref(),
+                                        cname_guard.as_deref(),
+                                    )
+                                }
+                                _ => true,
+                            };
+                            drop(cname_guard);
+                            drop(uid_guard);
+                            if !allow_private {
+                                continue;
+                            }
+
                             let outbound = if client_is_dm {
                                 Some(event)
                             } else {
@@ -934,6 +1353,39 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
                                 "display" | "player" | "companion" | "spectator" | "projector"
                             ) {
                                 is_dm.store(false, Ordering::Relaxed);
+                            } else if let Some(tok) = val
+                                .get("token")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                if let Ok(sub) = state_clone.verify_token(tok) {
+                                    is_dm.store(sub == "dm-session", Ordering::Relaxed);
+                                    let mut uid_guard = client_user_id_recv.write().await;
+                                    *uid_guard = Some(sub);
+                                }
+                            } else if let Some(pin) = val
+                                .get("pin")
+                                .and_then(|v| v.as_str())
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                            {
+                                let (authed, is_dm_role, auth_event) =
+                                    handle_auth_request(&state_clone, pin, None, Some(role)).await;
+                                if authed {
+                                    is_dm.store(is_dm_role, Ordering::Relaxed);
+                                    if let WsEvent::AuthSuccess {
+                                        ref session_id,
+                                        ref character_name,
+                                        ..
+                                    } = auth_event
+                                    {
+                                        let mut uid_guard = client_user_id_recv.write().await;
+                                        *uid_guard = Some(session_id.clone());
+                                        let mut cname_guard = client_char_name_recv.write().await;
+                                        *cname_guard = character_name.clone();
+                                    }
+                                }
                             }
 
                             let requested_scene_id = val
@@ -977,9 +1429,16 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
 
                             is_dm.store(is_dm_role, Ordering::Relaxed);
                             if authed {
-                                if let WsEvent::AuthSuccess { ref session_id, .. } = auth_event {
+                                if let WsEvent::AuthSuccess {
+                                    ref session_id,
+                                    ref character_name,
+                                    ..
+                                } = auth_event
+                                {
                                     let mut uid_guard = client_user_id_recv.write().await;
                                     *uid_guard = Some(session_id.clone());
+                                    let mut cname_guard = client_char_name_recv.write().await;
+                                    *cname_guard = character_name.clone();
                                 }
                             }
 
@@ -1193,8 +1652,13 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
                             _ => {}
                         }
 
-                        // Stamp event with a monotonic epoch, then broadcast.
-                        {
+                        // Stamp non-private events with a monotonic epoch, then broadcast.
+                        let skip_epoch = match &event {
+                            WsEvent::ChatMessage { message } => is_private_chat_struct(message),
+                            WsEvent::Custom(val) => sanitize_custom_value_for_player(val).is_none(),
+                            _ => false,
+                        };
+                        if !skip_epoch {
                             let mut buf = epoch_buffer.write().await;
                             buf.push_event(event.clone());
                         }

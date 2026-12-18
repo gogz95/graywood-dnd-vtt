@@ -291,8 +291,8 @@ class ChatStore {
 
     // Natural 20 / Natural 1 audiovisual feedback: camera trauma, particle burst,
     // and ambient sidechain ducking. Routed here (rather than in evaluateDice) so the
-    // event carries actor/target context and only fires for surfaced rolls.
-    if (typeof window !== 'undefined' && (breakdown.critical_success || breakdown.critical_fumble)) {
+    // event carries actor/target context and only fires for surfaced non-secret rolls.
+    if (!isSecret && typeof window !== 'undefined' && (breakdown.critical_success || breakdown.critical_fumble)) {
       dispatchDiceImpact({
         type: breakdown.critical_success ? 'crit' : 'fumble',
         actorId: opts.actorTokenId ?? null,
@@ -307,15 +307,14 @@ class ChatStore {
     this.messages = [...this.messages, message];
     this.saveToStorage();
 
-    // Broadcast across windows/tabs
-    try {
-      this.broadcastChannel?.postMessage(message);
-    } catch {
-      // ignore
-    }
-
-    // Broadcast WebSocket event if not secret
+    // Broadcast public rolls across windows/tabs & WebSocket (never leak secret rolls)
     if (!isSecret) {
+      try {
+        this.broadcastChannel?.postMessage(message);
+      } catch {
+        // ignore
+      }
+
       sendWsEvent({
         type: 'DICE_ROLL',
         character_id: actorName.toLowerCase().replace(/\s+/g, '-'),
@@ -325,20 +324,20 @@ class ChatStore {
         is_critical: breakdown.isCritical,
         breakdown: breakdown.formattedBreakdown,
       });
-    }
 
-    // Trigger local 3D Physics WebGL Dice Overlay simulation
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(
-        new CustomEvent('vtt:dice-roll', {
-          detail: {
-            formula: breakdown.rawFormula,
-            result: breakdown.total,
-            character_name: actorName,
-            is_critical: breakdown.isCritical,
-          },
-        })
-      );
+      // Trigger local 3D Physics WebGL Dice Overlay simulation
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('vtt:dice-roll', {
+            detail: {
+              formula: breakdown.rawFormula,
+              result: breakdown.total,
+              character_name: actorName,
+              is_critical: breakdown.isCritical,
+            },
+          })
+        );
+      }
     }
 
     return message;
@@ -400,7 +399,6 @@ class ChatStore {
 
       this.messages = [...this.messages, msg];
       this.saveToStorage();
-      this.broadcastChannel?.postMessage(msg);
       audioEngine.triggerSfx('sfx-secret');
 
       // Forward to WebSocket relay
@@ -444,7 +442,6 @@ class ChatStore {
 
       this.messages = [...this.messages, msg];
       this.saveToStorage();
-      this.broadcastChannel?.postMessage(msg);
       audioEngine.triggerSfx('sfx-secret');
 
       // Forward to WebSocket relay

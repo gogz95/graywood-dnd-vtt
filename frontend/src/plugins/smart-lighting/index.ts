@@ -48,7 +48,6 @@ export const smartLightingPlugin: VttPlugin = {
               id="webhook-url-input"
               type="text"
               placeholder="http://homeassistant.local:8123/api/webhook/vtt_lights"
-              value="${lightingBridge.webhookUrl}"
               class="w-full px-3 py-2 bg-slate-900 border border-slate-700 rounded text-slate-100 placeholder-slate-500 font-mono text-[11px] focus:outline-none focus:border-indigo-500"
             />
           </div>
@@ -135,6 +134,7 @@ export const smartLightingPlugin: VttPlugin = {
         container.appendChild(root);
 
         const urlInput = root.querySelector('#webhook-url-input') as HTMLInputElement;
+        urlInput.value = lightingBridge.webhookUrl;
         const autoReactToggle = root.querySelector('#auto-react-toggle') as HTMLInputElement;
         const colorPicker = root.querySelector('#custom-color-picker') as HTMLInputElement;
         const brightnessSlider = root.querySelector('#custom-brightness-slider') as HTMLInputElement;

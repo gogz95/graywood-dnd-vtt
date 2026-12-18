@@ -173,8 +173,27 @@ pub async fn sideload_plugin_route(
         }
     }
 
+    const MAX_PLUGIN_ZIP_ENTRIES: usize = 500;
+    const MAX_PLUGIN_ENTRY_BYTES: u64 = 10 * 1024 * 1024;
+    const MAX_PLUGIN_TOTAL_BYTES: u64 = 50 * 1024 * 1024;
+
     let bytes =
         zip_data.ok_or_else(|| (StatusCode::BAD_REQUEST, "No .zip file provided".to_string()))?;
+    if (bytes.len() as u64) > MAX_PLUGIN_TOTAL_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Plugin archive exceeds 50 MiB limit".to_string(),
+        ));
+    }
+    if bytes.len() < 4
+        || !((bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x03 && bytes[3] == 0x04)
+            || (bytes[0] == 0x50 && bytes[1] == 0x4B && bytes[2] == 0x05 && bytes[3] == 0x06))
+    {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Invalid plugin archive magic bytes: expected ZIP".to_string(),
+        ));
+    }
 
     let cursor = Cursor::new(bytes);
     let mut archive = ZipArchive::new(cursor).map_err(|e| {
@@ -183,6 +202,12 @@ pub async fn sideload_plugin_route(
             format!("Invalid zip archive: {}", e),
         )
     })?;
+    if archive.len() > MAX_PLUGIN_ZIP_ENTRIES {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Plugin archive contains too many entries".to_string(),
+        ));
+    }
 
     let mut has_plugin_json = false;
     let mut has_index_js = false;
@@ -243,95 +268,212 @@ pub async fn sideload_plugin_route(
         )
     })?;
 
-    if manifest.id.trim().is_empty() {
+    let id_trimmed = manifest.id.trim();
+    if id_trimmed.is_empty()
+        || id_trimmed.len() > 64
+        || !id_trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
         return Err((
             StatusCode::BAD_REQUEST,
-            "Plugin ID cannot be empty".to_string(),
+            "Plugin ID must be 1-64 ASCII alphanumeric, '-' or '_' characters".to_string(),
+        ));
+    }
+
+    let entry_trimmed = manifest.entrypoint.trim();
+    let entry_path = Path::new(entry_trimmed);
+    if entry_trimmed.is_empty()
+        || entry_trimmed.contains('\\')
+        || !entry_path
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Plugin entrypoint must be a safe relative path".to_string(),
         ));
     }
 
     // 2. Extract into ./app_data/plugins/{manifest.id}/
-    let target_dir = PathBuf::from("./app_data/plugins").join(&manifest.id);
+    let plugins_root = PathBuf::from("./app_data/plugins");
+    fs::create_dir_all(&plugins_root).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed creating plugins root: {}", e),
+        )
+    })?;
+    let target_dir = plugins_root.join(id_trimmed);
     fs::create_dir_all(&target_dir).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Failed creating destination directory: {}", e),
         )
     })?;
+    let canonical_root = plugins_root.canonicalize().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed canonicalizing plugins root: {}", e),
+        )
+    })?;
+    let canonical_target = target_dir.canonicalize().map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Failed canonicalizing plugin dir: {}", e),
+        )
+    })?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Plugin target directory escaped plugins root".to_string(),
+        ));
+    }
 
+    let mut total_uncompressed: u64 = 0;
     for i in 0..archive.len() {
-        let mut file = archive.by_index(i).map_err(|e| {
+        let file = archive.by_index(i).map_err(|e| {
             (
                 StatusCode::BAD_REQUEST,
                 format!("Error reading zip entry: {}", e),
             )
         })?;
 
-        if let Some(enclosed) = file.enclosed_name() {
-            let outpath = target_dir.join(enclosed);
-            if file.is_dir() {
-                let _ = fs::create_dir_all(&outpath);
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    let _ = fs::create_dir_all(parent);
-                }
-                let mut outfile = fs::File::create(&outpath).map_err(|e| {
+        let Some(enclosed) = file.enclosed_name().map(|p| p.to_path_buf()) else {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Unsafe zip entry path in plugin archive".to_string(),
+            ));
+        };
+        let outpath = canonical_target.join(enclosed);
+        if !outpath.starts_with(&canonical_target) {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "Plugin entry escaped destination directory".to_string(),
+            ));
+        }
+
+        if file.is_dir() {
+            fs::create_dir_all(&outpath).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed creating plugin subdirectory: {}", e),
+                )
+            })?;
+        } else {
+            if let Some(parent) = outpath.parent() {
+                fs::create_dir_all(parent).map_err(|e| {
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("Failed creating extracted file {:?}: {}", outpath, e),
+                        format!("Failed creating parent dir: {}", e),
                     )
                 })?;
-                std::io::copy(&mut file, &mut outfile).map_err(|e| {
+                let canon_parent = parent.canonicalize().map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed canonicalizing parent dir: {}", e),
+                    )
+                })?;
+                if !canon_parent.starts_with(&canonical_target) {
+                    return Err((
+                        StatusCode::BAD_REQUEST,
+                        "Plugin entry parent escaped destination directory".to_string(),
+                    ));
+                }
+            }
+            let mut outfile = fs::File::create(&outpath).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed creating extracted file {:?}: {}", outpath, e),
+                )
+            })?;
+            let copied = std::io::copy(&mut file.take(MAX_PLUGIN_ENTRY_BYTES + 1), &mut outfile)
+                .map_err(|e| {
                     (
                         StatusCode::INTERNAL_SERVER_ERROR,
                         format!("Failed writing extracted file {:?}: {}", outpath, e),
                     )
                 })?;
+            if copied > MAX_PLUGIN_ENTRY_BYTES {
+                let _ = fs::remove_file(&outpath);
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Plugin entry exceeds 10 MiB limit".to_string(),
+                ));
+            }
+            total_uncompressed = total_uncompressed.saturating_add(copied);
+            if total_uncompressed > MAX_PLUGIN_TOTAL_BYTES {
+                let _ = fs::remove_file(&outpath);
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "Plugin archive exceeds 50 MiB uncompressed limit".to_string(),
+                ));
             }
         }
     }
 
-    let script_url = format!("/plugins/{}/{}", manifest.id, manifest.entrypoint);
+    let script_url = format!("/plugins/{}/{}", id_trimmed, entry_trimmed);
     Ok(Json(ExternalPluginItem {
-        id: manifest.id,
+        id: id_trimmed.to_string(),
         name: manifest.name,
         version: manifest.version,
         description: manifest.description,
-        entrypoint: manifest.entrypoint,
+        entrypoint: entry_trimmed.to_string(),
         script_url,
     }))
 }
 
 /// GET /plugins/*path
 /// Serves external plugin ESM modules and assets from ./app_data/plugins
-pub async fn serve_plugin_static(AxumPath(path): AxumPath<String>) -> impl IntoResponse {
-    let safe_path = path.trim_start_matches('/').replace("..", "");
-    let file_path = PathBuf::from("./app_data/plugins").join(&safe_path);
+pub async fn serve_plugin_static(AxumPath(path): AxumPath<String>) -> Response<Body> {
+    let trimmed = path.trim_start_matches(['/', '\\']);
+    if trimmed.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\0')
+        || trimmed.contains('\\')
+        || !Path::new(trimmed)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+    {
+        return (StatusCode::FORBIDDEN, "Forbidden plugin path").into_response();
+    }
+
+    let plugins_root = PathBuf::from("./app_data/plugins");
+    let file_path = plugins_root.join(trimmed);
 
     if file_path.exists() && file_path.is_file() {
-        if let Ok(bytes) = tokio::fs::read(&file_path).await {
-            let mime = mime_guess::from_path(&file_path).first_or_octet_stream();
-            let res = Response::builder()
-                .status(StatusCode::OK)
-                .header(
-                    header::CONTENT_TYPE,
-                    HeaderValue::from_str(mime.as_ref())
-                        .unwrap_or_else(|_| HeaderValue::from_static("application/javascript")),
-                )
-                .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
-                .header(header::CACHE_CONTROL, "no-cache");
-            return res.body(Body::from(bytes)).unwrap_or_else(|_| {
-                Response::builder()
-                    .status(StatusCode::INTERNAL_SERVER_ERROR)
-                    .body(Body::empty())
-                    .unwrap()
-            });
+        let Ok(canonical_root) = plugins_root.canonicalize() else {
+            return (StatusCode::NOT_FOUND, "Plugin file not found").into_response();
+        };
+        let Ok(canonical_file) = file_path.canonicalize() else {
+            return (StatusCode::NOT_FOUND, "Plugin file not found").into_response();
+        };
+        if !canonical_file.starts_with(&canonical_root) {
+            return (StatusCode::FORBIDDEN, "Forbidden plugin path").into_response();
+        }
+        if let Ok(bytes) = tokio::fs::read(&canonical_file).await {
+            let mime = mime_guess::from_path(&canonical_file).first_or_octet_stream();
+            let content_type = HeaderValue::from_str(mime.as_ref())
+                .unwrap_or_else(|_| HeaderValue::from_static("application/javascript"));
+            return (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, content_type),
+                    (
+                        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+                        HeaderValue::from_static("*"),
+                    ),
+                    (header::CACHE_CONTROL, HeaderValue::from_static("no-cache")),
+                ],
+                bytes,
+            )
+                .into_response();
         }
     }
 
-    Response::builder()
-        .status(StatusCode::NOT_FOUND)
-        .header(header::CONTENT_TYPE, "text/plain")
-        .body(Body::from("Plugin file not found"))
-        .unwrap()
+    (
+        StatusCode::NOT_FOUND,
+        [(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"))],
+        "Plugin file not found",
+    )
+        .into_response()
 }

@@ -34,14 +34,22 @@
     mount(container, props) {
       const wrapper = document.createElement('div');
       wrapper.className = 'w-full h-full flex flex-col items-center justify-center text-slate-400 select-none';
-      wrapper.innerHTML = `
-        <div class="p-6 bg-slate-900/80 border border-slate-800 rounded-2xl text-center max-w-sm">
-          <div class="text-3xl mb-2">🗺️</div>
-          <h3 class="text-sm font-bold text-slate-200">${props.scene.name || 'Tactical Canvas'}</h3>
-          <p class="text-xs text-slate-400 mt-1">Type: ${props.scene.type} | Grid: ${props.scene.grid.type} (${props.scene.grid.size}px)</p>
-          <p class="text-[11px] text-slate-500 mt-2">${props.tokens.length} active tokens</p>
-        </div>
-      `;
+      const card = document.createElement('div');
+      card.className = 'p-6 bg-slate-900/80 border border-slate-800 rounded-2xl text-center max-w-sm';
+      const iconEl = document.createElement('div');
+      iconEl.className = 'text-3xl mb-2';
+      iconEl.textContent = '🗺️';
+      const titleEl = document.createElement('h3');
+      titleEl.className = 'text-sm font-bold text-slate-200';
+      titleEl.textContent = props.scene.name || 'Tactical Canvas';
+      const metaEl = document.createElement('p');
+      metaEl.className = 'text-xs text-slate-400 mt-1';
+      metaEl.textContent = `Type: ${props.scene.type} | Grid: ${props.scene.grid.type} (${props.scene.grid.size}px)`;
+      const countEl = document.createElement('p');
+      countEl.className = 'text-[11px] text-slate-500 mt-2';
+      countEl.textContent = `${props.tokens.length} active tokens`;
+      card.append(iconEl, titleEl, metaEl, countEl);
+      wrapper.appendChild(card);
       container.appendChild(wrapper);
 
       return {

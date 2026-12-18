@@ -4,6 +4,7 @@
 import { canvasStore } from '../stores/canvasStore';
 import { combatStore } from '../stores/combatStore.svelte';
 import { tokenStore } from '../stores/tokenStore.svelte';
+import { escapeHtml } from '../utils/htmlSanitizer';
 
 export const EMERGENCY_RESTORE_KEY = 'graywood_emergency_restore';
 
@@ -144,7 +145,7 @@ export function showCrashRecoveryToast(message: string): void {
       An unexpected error occurred. Active token positions, combat round, and map state were saved to local emergency storage.
     </p>
     <div style="font-family: monospace; font-size: 11px; color: #f87171; background: #27272a; padding: 6px 8px; border-radius: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
-      ${message.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+      ${escapeHtml(message)}
     </div>
     <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px;">
       <button id="graywood-dismiss-toast" style="background: transparent; border: 1px solid #3f3f46; color: #d4d4d8; font-size: 12px; padding: 4px 10px; border-radius: 4px; cursor: pointer;">

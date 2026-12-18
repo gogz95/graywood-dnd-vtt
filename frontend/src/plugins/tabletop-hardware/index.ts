@@ -1,5 +1,6 @@
 import { mount, unmount } from 'svelte';
 import type { PluginContext, VttPlugin } from '$lib/types/plugin';
+import { escapeHtml } from '$lib/utils/htmlSanitizer';
 import { hardwareBridge } from './services/hardwareBridge.svelte';
 
 export { hardwareBridge };
@@ -156,8 +157,8 @@ export const tabletopHardwarePlugin: VttPlugin = {
             .map(
               (d) => `
               <div class="flex items-center justify-between p-1.5 rounded bg-slate-950 border border-slate-800 text-slate-200">
-                <span class="font-semibold">${d.name}</span>
-                <span class="font-mono text-amber-300">${d.lastRoll ? `Rolled: ${d.lastRoll}` : 'Ready'}</span>
+                <span class="font-semibold">${escapeHtml(d.name)}</span>
+                <span class="font-mono text-amber-300">${d.lastRoll ? `Rolled: ${escapeHtml(String(d.lastRoll))}` : 'Ready'}</span>
               </div>
             `
             )

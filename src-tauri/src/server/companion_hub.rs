@@ -408,8 +408,153 @@ impl CompanionHub {
 
 // ── 3. WebSocket Handshake & 5-Second Quarantine Handler ─────────────────────
 
+fn is_authorized_dm_network_request(headers: &axum::http::HeaderMap, state: &AppState) -> bool {
+    if let Some(auth_hdr) = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+    {
+        if let Some(token) = auth_hdr.strip_prefix("Bearer ").map(str::trim) {
+            if let Ok(sub) = state.verify_token(token) {
+                if sub == "dm-session" {
+                    return true;
+                }
+            }
+        }
+    }
+
+    let has_non_loopback_forwarded = ["x-forwarded-for", "x-real-ip"].iter().any(|name| {
+        headers
+            .get(*name)
+            .and_then(|v| v.to_str().ok())
+            .map(|raw| {
+                raw.split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .any(|ip| !crate::server::routes::ws::is_loopback_host(ip))
+            })
+            .unwrap_or(false)
+    });
+    if has_non_loopback_forwarded {
+        return false;
+    }
+
+    let host_is_loopback = headers
+        .get(axum::http::header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(crate::server::routes::ws::is_loopback_host)
+        .unwrap_or(false);
+    if !host_is_loopback {
+        return false;
+    }
+
+    if let Some(origin) = headers
+        .get(axum::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !crate::server::routes::ws::is_allowed_ws_origin(headers) {
+            return false;
+        }
+        let lower = origin.to_ascii_lowercase();
+        let origin_host = lower
+            .strip_prefix("https://")
+            .or_else(|| lower.strip_prefix("http://"))
+            .or_else(|| lower.strip_prefix("tauri://"))
+            .and_then(|rest| rest.split('/').next())
+            .unwrap_or("");
+        return lower.starts_with("tauri://localhost")
+            || lower.starts_with("https://tauri.localhost")
+            || lower.starts_with("http://tauri.localhost")
+            || crate::server::routes::ws::is_loopback_host(origin_host);
+    }
+
+    true
+}
+
+fn is_entity_owned_by_session(
+    conn: &rusqlite::Connection,
+    session: &CompanionSession,
+    target_id: &str,
+    target_name: Option<&str>,
+) -> bool {
+    if session.role.is_dm() {
+        return true;
+    }
+    if session.role == ClientRole::Spectator {
+        return false;
+    }
+
+    let target_trimmed = target_id.trim();
+    if session.owner_ids.iter().any(|oid| {
+        oid.eq_ignore_ascii_case(target_trimmed)
+            || target_name.is_some_and(|n| oid.eq_ignore_ascii_case(n.trim()))
+    }) {
+        return true;
+    }
+
+    if let Some(cname) = target_name.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(resolved_cid) = conn.query_row(
+            "SELECT id FROM characters WHERE id = ?1 OR lower(name) = lower(?2) LIMIT 1",
+            rusqlite::params![target_trimmed, cname],
+            |r| r.get::<_, String>(0),
+        ) {
+            if session
+                .owner_ids
+                .iter()
+                .any(|oid| oid.eq_ignore_ascii_case(&resolved_cid))
+            {
+                return true;
+            }
+        }
+    } else if let Ok(resolved_cid) = conn.query_row(
+        "SELECT id FROM characters WHERE id = ?1 OR lower(name) = lower(?1) LIMIT 1",
+        rusqlite::params![target_trimmed],
+        |r| r.get::<_, String>(0),
+    ) {
+        if session
+            .owner_ids
+            .iter()
+            .any(|oid| oid.eq_ignore_ascii_case(&resolved_cid))
+        {
+            return true;
+        }
+    }
+
+    let owners_json: Option<String> = conn
+        .query_row(
+            "SELECT owner_ids_json FROM active_combatants WHERE token_id = ?1 OR id = ?1 LIMIT 1",
+            rusqlite::params![target_trimmed],
+            |r| r.get(0),
+        )
+        .ok();
+    if let Some(raw) = owners_json {
+        if let Ok(db_owners) = serde_json::from_str::<Vec<String>>(&raw) {
+            return db_owners.iter().any(|owner| {
+                owner == &session.session_id
+                    || owner == &session.device_name
+                    || session.owner_ids.iter().any(|oid| oid == owner)
+            });
+        }
+    }
+
+    false
+}
+
 /// Upgrades incoming HTTP connection to WebSocket at `/ws/companion`.
-pub async fn companion_ws_handler(ws: WebSocketUpgrade, State(state): State<AppState>) -> Response {
+pub async fn companion_ws_handler(
+    ws: WebSocketUpgrade,
+    headers: axum::http::HeaderMap,
+    State(state): State<AppState>,
+) -> Response {
+    if !crate::server::routes::ws::is_allowed_ws_origin(&headers) {
+        use axum::response::IntoResponse;
+        return (
+            axum::http::StatusCode::FORBIDDEN,
+            "Forbidden WebSocket origin",
+        )
+            .into_response();
+    }
     ws.on_upgrade(|socket| handle_companion_socket(socket, state))
 }
 
@@ -502,7 +647,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
     let session_id = generate_session_id();
     let campaign_name = state.companion_hub.campaign_name.read().await.clone();
 
-    let role = ClientRole::from_str(&role_raw);
+    let requested_role = ClientRole::from_str(&role_raw);
+    // PIN authentication on /ws/companion may never self-grant OwnerDm/AssistantDm privileges.
+    let role = match requested_role {
+        ClientRole::Spectator => ClientRole::Spectator,
+        _ => ClientRole::Player,
+    };
     let mut owner_ids = Vec::new();
     let (auth_character_id, auth_character_name) = match matched_character {
         Some((cid, cname)) => {
@@ -571,52 +721,99 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
 
     // ── Phase 4: Bi-directional Message Forwarding & Broadcast ───────────────
     let mut rx = state.companion_hub.broadcast_tx.subscribe();
+    let (client_tx, mut client_rx) = tokio::sync::mpsc::channel::<CompanionServerMsg>(32);
 
-    // Outbound server message forwarding task with player-side secret filtering
-    let my_role = role.clone();
+    // Outbound server message forwarding task with player-side secret & whisper filtering
+    let sessions_send = Arc::clone(&state.companion_hub.sessions);
+    let session_id_send = session_id.clone();
+    let device_name_send = device_name.clone();
+    let auth_char_id_send = auth_character_id.clone();
+    let auth_char_name_send = auth_character_name.clone();
+    let fallback_role_send = role.clone();
     let mut send_task = tokio::spawn(async move {
         loop {
-            match rx.recv().await {
-                Ok(msg) => {
-                    let sanitized = if !my_role.is_dm() {
-                        match msg {
-                            CompanionServerMsg::CombatantSync { combatants } => {
-                                let filtered: Vec<CombatantSummary> = combatants
-                                    .into_iter()
-                                    .filter(|c| {
-                                        if c.is_player {
-                                            return true;
-                                        }
-                                        let name_lower = c.name.to_lowercase();
-                                        !name_lower.contains("(hidden)")
-                                            && !name_lower.contains("[secret]")
-                                            && !c
-                                                .conditions
-                                                .iter()
-                                                .any(|cond| cond.eq_ignore_ascii_case("invisible"))
-                                    })
-                                    .collect();
-                                CompanionServerMsg::CombatantSync {
-                                    combatants: filtered,
+            tokio::select! {
+                direct_msg = client_rx.recv() => {
+                    match direct_msg {
+                        Some(msg) => {
+                            if let Ok(json) = serde_json::to_string(&msg) {
+                                if sender.send(Message::Text(json)).await.is_err() {
+                                    break;
                                 }
                             }
-                            other => other,
                         }
-                    } else {
-                        msg
-                    };
-
-                    if let Ok(json) = serde_json::to_string(&sanitized) {
-                        if sender.send(Message::Text(json)).await.is_err() {
-                            break;
-                        }
+                        None => break,
                     }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
-                    eprintln!("[companion_ws] Client lagged, skipped {} messages", count);
-                    continue;
+                res = rx.recv() => {
+                    match res {
+                        Ok(msg) => {
+                            let current_role = sessions_send
+                                .read()
+                                .await
+                                .get(&session_id_send)
+                                .map(|s| s.role.clone())
+                                .unwrap_or_else(|| fallback_role_send.clone());
+
+                            let outbound = match msg {
+                                CompanionServerMsg::Chat { ref message } => {
+                                    let identity_id = auth_char_id_send
+                                        .as_deref()
+                                        .unwrap_or(session_id_send.as_str());
+                                    let identity_name = auth_char_name_send
+                                        .as_deref()
+                                        .unwrap_or(device_name_send.as_str());
+                                    if crate::server::routes::ws::can_client_receive_chat_message(
+                                        message,
+                                        current_role.is_dm(),
+                                        Some(identity_id),
+                                        Some(identity_name),
+                                    ) {
+                                        Some(msg)
+                                    } else {
+                                        None
+                                    }
+                                }
+                                CompanionServerMsg::CombatantSync { combatants }
+                                    if !current_role.is_dm() =>
+                                {
+                                    let filtered: Vec<CombatantSummary> = combatants
+                                        .into_iter()
+                                        .filter(|c| {
+                                            if c.is_player {
+                                                return true;
+                                            }
+                                            let name_lower = c.name.to_lowercase();
+                                            !name_lower.contains("(hidden)")
+                                                && !name_lower.contains("[secret]")
+                                                && !c
+                                                    .conditions
+                                                    .iter()
+                                                    .any(|cond| cond.eq_ignore_ascii_case("invisible"))
+                                        })
+                                        .collect();
+                                    Some(CompanionServerMsg::CombatantSync {
+                                        combatants: filtered,
+                                    })
+                                }
+                                other => Some(other),
+                            };
+
+                            if let Some(m) = outbound {
+                                if let Ok(json) = serde_json::to_string(&m) {
+                                    if sender.send(Message::Text(json)).await.is_err() {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(count)) => {
+                            eprintln!("[companion_ws] Client lagged, skipped {} messages", count);
+                            continue;
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
                 }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
     });
@@ -635,8 +832,8 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                     if let Ok(client_msg) = serde_json::from_str::<CompanionClientMsg>(&text) {
                         match client_msg {
                             CompanionClientMsg::Heartbeat => {
-                                // Acknowledge heartbeat with Ping
-                                hub_clone.broadcast(CompanionServerMsg::Ping);
+                                // Unicast Ping acknowledgement only to requesting socket
+                                let _ = client_tx.send(CompanionServerMsg::Ping).await;
                             }
                             CompanionClientMsg::RollDice {
                                 expression,
@@ -645,13 +842,15 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 let validated_expr = match validate_dice_expression(&expression) {
                                     Ok(v) => v,
                                     Err(err) => {
-                                        hub_clone.broadcast(CompanionServerMsg::AuthWarning {
-                                            reason: format!(
-                                                "Rejected invalid dice expression: {}",
-                                                err
-                                            ),
-                                            token_id: None,
-                                        });
+                                        let _ = client_tx
+                                            .send(CompanionServerMsg::AuthWarning {
+                                                reason: format!(
+                                                    "Rejected invalid dice expression: {}",
+                                                    err
+                                                ),
+                                                token_id: None,
+                                            })
+                                            .await;
                                         continue;
                                     }
                                 };
@@ -715,8 +914,44 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 temp_hp,
                                 delta,
                             } => {
+                                let sess_opt =
+                                    sessions_clone.read().await.get(&session_id_clone).cloned();
+                                let Some(sess) = sess_opt else {
+                                    continue;
+                                };
+                                if !sess.role.can_mutate_canvas() {
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Role '{}' is not authorised to update HP",
+                                                sess.role
+                                            ),
+                                            token_id: Some(entity_id),
+                                        })
+                                        .await;
+                                    continue;
+                                }
+
                                 let (resolved_id, next_hp, next_temp, summary) = {
                                     let conn = db_clone.lock().await;
+                                    if !sess.role.is_dm()
+                                        && !sess.owner_ids.is_empty()
+                                        && !is_entity_owned_by_session(
+                                            &conn, &sess, &entity_id, None,
+                                        )
+                                    {
+                                        drop(conn);
+                                        let _ = client_tx
+                                            .send(CompanionServerMsg::AuthWarning {
+                                                reason: format!(
+                                                    "Not authorised to mutate HP for '{}'",
+                                                    entity_id
+                                                ),
+                                                token_id: Some(entity_id),
+                                            })
+                                            .await;
+                                        continue;
+                                    }
                                     persist_companion_hp_update(
                                         &conn, &entity_id, current_hp, temp_hp, delta,
                                     )
@@ -737,6 +972,22 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 content,
                                 image_url,
                             } => {
+                                let my_role = sessions_clone
+                                    .read()
+                                    .await
+                                    .get(&session_id_clone)
+                                    .map(|s| s.role.clone())
+                                    .unwrap_or(ClientRole::Spectator);
+                                if !my_role.is_dm() {
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: "Only DM/OwnerDm can broadcast handouts"
+                                                .to_string(),
+                                            token_id: None,
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 hub_clone.broadcast(CompanionServerMsg::Handout {
                                     id: id.clone(),
                                     title: title.clone(),
@@ -759,8 +1010,50 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 inventory,
                                 currency,
                             } => {
+                                let sess_opt =
+                                    sessions_clone.read().await.get(&session_id_clone).cloned();
+                                let Some(sess) = sess_opt else {
+                                    continue;
+                                };
+                                if !sess.role.can_mutate_canvas() {
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Role '{}' is not authorised to sync characters",
+                                                sess.role
+                                            ),
+                                            token_id: character_id,
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 let (resolved_id, resolved_name, resolved_hp, resolved_temp) = {
                                     let conn = db_clone.lock().await;
+                                    let target_key = character_id
+                                        .as_deref()
+                                        .filter(|s| !s.trim().is_empty())
+                                        .unwrap_or(character_name.as_str());
+                                    if !sess.role.is_dm()
+                                        && !sess.owner_ids.is_empty()
+                                        && !is_entity_owned_by_session(
+                                            &conn,
+                                            &sess,
+                                            target_key,
+                                            Some(&character_name),
+                                        )
+                                    {
+                                        drop(conn);
+                                        let _ = client_tx
+                                            .send(CompanionServerMsg::AuthWarning {
+                                                reason: format!(
+                                                    "Not authorised to sync character '{}'",
+                                                    target_key
+                                                ),
+                                                token_id: character_id,
+                                            })
+                                            .await;
+                                        continue;
+                                    }
                                     persist_companion_character_sync(
                                         &conn,
                                         character_id.as_deref(),
@@ -806,6 +1099,44 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 amount,
                                 modifier,
                             } => {
+                                let sess_opt =
+                                    sessions_clone.read().await.get(&session_id_clone).cloned();
+                                let Some(sess) = sess_opt else {
+                                    continue;
+                                };
+                                if !sess.role.can_mutate_canvas() {
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Role '{}' is not authorised to apply damage",
+                                                sess.role
+                                            ),
+                                            token_id: Some(target_entity_id),
+                                        })
+                                        .await;
+                                    continue;
+                                }
+                                if !sess.role.is_dm() && !sess.owner_ids.is_empty() {
+                                    let conn = db_clone.lock().await;
+                                    if !is_entity_owned_by_session(
+                                        &conn,
+                                        &sess,
+                                        &target_entity_id,
+                                        None,
+                                    ) {
+                                        drop(conn);
+                                        let _ = client_tx
+                                            .send(CompanionServerMsg::AuthWarning {
+                                                reason: format!(
+                                                    "Not authorised to mutate target '{}'",
+                                                    target_entity_id
+                                                ),
+                                                token_id: Some(target_entity_id),
+                                            })
+                                            .await;
+                                        continue;
+                                    }
+                                }
                                 // 1. Calculate effective delta HP based on modifier
                                 // "half": reduces HP by amount / 2
                                 // "double": reduces HP by amount * 2
@@ -952,7 +1283,40 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 }
                             }
                             CompanionClientMsg::DropConcentration { entity_id } => {
+                                let sess_opt =
+                                    sessions_clone.read().await.get(&session_id_clone).cloned();
+                                let Some(sess) = sess_opt else {
+                                    continue;
+                                };
+                                if !sess.role.can_mutate_canvas() {
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Role '{}' is not authorised to drop concentration",
+                                                sess.role
+                                            ),
+                                            token_id: Some(entity_id),
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 let conn = db_clone.lock().await;
+                                if !sess.role.is_dm()
+                                    && !sess.owner_ids.is_empty()
+                                    && !is_entity_owned_by_session(&conn, &sess, &entity_id, None)
+                                {
+                                    drop(conn);
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Not authorised to drop concentration for '{}'",
+                                                entity_id
+                                            ),
+                                            token_id: Some(entity_id),
+                                        })
+                                        .await;
+                                    continue;
+                                }
                                 let row: Option<CharacterPinRow> = conn
                                     .query_row(
                                         "SELECT name, hp_current, hp_max, temp_hp, ac, initiative, is_monster, conditions_json FROM active_combatants WHERE id = ?1 OR token_id = ?1",
@@ -1035,33 +1399,16 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                 token_id,
                                 x,
                                 y,
-                                owner_ids,
+                                owner_ids: _,
                             } => {
-                                let sessions_guard = sessions_clone.read().await;
-                                let my_role = sessions_guard
-                                    .get(&session_id_clone)
-                                    .map(|s| s.role.clone())
-                                    .unwrap_or(ClientRole::Spectator);
-                                drop(sessions_guard);
-
-                                let allowed = match &my_role {
-                                    // DMs can move any token
-                                    r if r.is_dm() => true,
-                                    // Players can only move tokens they own
-                                    ClientRole::Player => {
-                                        owner_ids.contains(&session_id_clone) || {
-                                            // Also check by device name stored in session
-                                            let sg = sessions_clone.read().await;
-                                            let matched = sg
-                                                .get(&session_id_clone)
-                                                .map(|s| owner_ids.contains(&s.device_name))
-                                                .unwrap_or(false);
-                                            drop(sg);
-                                            matched
-                                        }
-                                    }
-                                    // Spectators cannot move anything
-                                    _ => false,
+                                let sess_opt =
+                                    sessions_clone.read().await.get(&session_id_clone).cloned();
+                                let Some(sess) = sess_opt else {
+                                    continue;
+                                };
+                                let allowed = {
+                                    let conn = db_clone.lock().await;
+                                    is_entity_owned_by_session(&conn, &sess, &token_id, None)
                                 };
 
                                 if allowed {
@@ -1071,15 +1418,15 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                         y,
                                     });
                                 } else {
-                                    // Send AuthWarning only back to the offending socket via broadcast
-                                    // (connection-scoped send not available here — use hub broadcast)
-                                    hub_clone.broadcast(CompanionServerMsg::AuthWarning {
-                                        reason: format!(
-                                            "Role '{}' is not authorised to move token '{}'",
-                                            my_role, token_id
-                                        ),
-                                        token_id: Some(token_id),
-                                    });
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: format!(
+                                                "Role '{}' is not authorised to move token '{}'",
+                                                sess.role, token_id
+                                            ),
+                                            token_id: Some(token_id),
+                                        })
+                                        .await;
                                 }
                             }
 
@@ -1110,10 +1457,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                         });
                                     }
                                 } else {
-                                    hub_clone.broadcast(CompanionServerMsg::AuthWarning {
-                                        reason: "Only DM/OwnerDm can promote roles".to_string(),
-                                        token_id: None,
-                                    });
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: "Only DM/OwnerDm can promote roles".to_string(),
+                                            token_id: None,
+                                        })
+                                        .await;
                                 }
                             }
 
@@ -1147,11 +1496,13 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                         owner_ids,
                                     });
                                 } else {
-                                    hub_clone.broadcast(CompanionServerMsg::AuthWarning {
-                                        reason: "Only DM/OwnerDm can assign token ownership"
-                                            .to_string(),
-                                        token_id: Some(token_id),
-                                    });
+                                    let _ = client_tx
+                                        .send(CompanionServerMsg::AuthWarning {
+                                            reason: "Only DM/OwnerDm can assign token ownership"
+                                                .to_string(),
+                                            token_id: Some(token_id),
+                                        })
+                                        .await;
                                 }
                             }
                         }
@@ -1260,19 +1611,29 @@ pub fn get_local_ip() -> String {
 
 /// GET /api/companion/network-info
 pub async fn get_companion_network_info(
+    headers: axum::http::HeaderMap,
     State(state): State<AppState>,
-) -> Json<CompanionNetworkInfoResponse> {
+) -> Result<Json<CompanionNetworkInfoResponse>, (axum::http::StatusCode, Json<serde_json::Value>)> {
+    if !is_authorized_dm_network_request(&headers, &state) {
+        return Err((
+            axum::http::StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "DM authentication required to view table PIN"
+            })),
+        ));
+    }
+
     let host_ip = get_local_ip();
     let port = state.active_port();
     let active_pin = state.companion_hub.table_pin.read().await.clone();
     let connection_url = format!("http://{}:{}/mobile?pin={}", host_ip, port, active_pin);
 
-    Json(CompanionNetworkInfoResponse {
+    Ok(Json(CompanionNetworkInfoResponse {
         host_ip,
         port,
         active_pin,
         connection_url,
-    })
+    }))
 }
 
 // ── Permission Matrix REST Endpoints ─────────────────────────────────────────

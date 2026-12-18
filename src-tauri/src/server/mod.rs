@@ -394,12 +394,40 @@ async fn upload_asset_handler(
     let filename = format!("{}.{}", &hash_hex[..16], verified_ext);
 
     let app_data_dir = std::path::PathBuf::from("./app_data/assets").join(&category);
-    let _ = tokio::fs::create_dir_all(&app_data_dir).await;
-    let _ = tokio::fs::write(app_data_dir.join(&filename), &file_bytes).await;
+    tokio::fs::create_dir_all(&app_data_dir)
+        .await
+        .map_err(|e| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to create asset directory: {}", e),
+            )
+        })?;
+    tokio::fs::write(app_data_dir.join(&filename), &file_bytes)
+        .await
+        .map_err(|e| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to persist uploaded asset: {}", e),
+            )
+        })?;
 
     let dist_assets_dir = state.assets_dir.join("assets").join(&category);
-    let _ = tokio::fs::create_dir_all(&dist_assets_dir).await;
-    let _ = tokio::fs::write(dist_assets_dir.join(&filename), &file_bytes).await;
+    tokio::fs::create_dir_all(&dist_assets_dir)
+        .await
+        .map_err(|e| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to create dist asset directory: {}", e),
+            )
+        })?;
+    tokio::fs::write(dist_assets_dir.join(&filename), &file_bytes)
+        .await
+        .map_err(|e| {
+            (
+                axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to mirror uploaded asset: {}", e),
+            )
+        })?;
 
     let url = format!("/assets/{}/{}", category, filename);
     Ok(axum::Json(serde_json::json!({ "url": url })))

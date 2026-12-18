@@ -80,12 +80,16 @@ pub struct PersistedWorkspaceState {
 }
 
 pub fn set_active_workspace_path(path: Option<PathBuf>) {
-    let mut lock = ACTIVE_WORKSPACE_ROOT.write().unwrap();
+    let mut lock = ACTIVE_WORKSPACE_ROOT
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     *lock = path;
 }
 
 pub fn get_active_workspace_path() -> Option<PathBuf> {
-    let lock = ACTIVE_WORKSPACE_ROOT.read().unwrap();
+    let lock = ACTIVE_WORKSPACE_ROOT
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
     lock.clone()
 }
 
@@ -365,6 +369,24 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&result).to_string()
 }
 
+fn build_protocol_response(
+    status: u16,
+    content_type: &str,
+    body: Vec<u8>,
+    cache_control: Option<&str>,
+) -> axum::http::Response<Vec<u8>> {
+    let mut builder = axum::http::Response::builder()
+        .status(status)
+        .header("Content-Type", content_type)
+        .header("Access-Control-Allow-Origin", "*");
+    if let Some(cc) = cache_control {
+        builder = builder.header("Cache-Control", cc);
+    }
+    builder
+        .body(body)
+        .unwrap_or_else(|_| axum::http::Response::new(Vec::new()))
+}
+
 /// Handles `graywood-asset://` requests scoped securely to the active workspace root.
 pub fn handle_asset_protocol_request(
     req: tauri::http::Request<Vec<u8>>,
@@ -376,24 +398,24 @@ pub fn handle_asset_protocol_request(
     let path_obj = Path::new(&decoded_path);
     for component in path_obj.components() {
         if matches!(component, Component::ParentDir) {
-            return axum::http::Response::builder()
-                .status(403)
-                .header("Content-Type", "text/plain")
-                .header("Access-Control-Allow-Origin", "*")
-                .body(b"Directory traversal forbidden: cannot escape workspace root".to_vec())
-                .unwrap();
+            return build_protocol_response(
+                403,
+                "text/plain",
+                b"Directory traversal forbidden: cannot escape workspace root".to_vec(),
+                None,
+            );
         }
     }
 
     let active_root = match get_active_workspace_path() {
         Some(r) => r,
         None => {
-            return axum::http::Response::builder()
-                .status(503)
-                .header("Content-Type", "text/plain")
-                .header("Access-Control-Allow-Origin", "*")
-                .body(b"No active campaign workspace mounted".to_vec())
-                .unwrap();
+            return build_protocol_response(
+                503,
+                "text/plain",
+                b"No active campaign workspace mounted".to_vec(),
+                None,
+            );
         }
     };
 
@@ -411,12 +433,12 @@ pub fn handle_asset_protocol_request(
     };
 
     if !target_file.exists() || !target_file.is_file() {
-        return axum::http::Response::builder()
-            .status(404)
-            .header("Content-Type", "text/plain")
-            .header("Access-Control-Allow-Origin", "*")
-            .body(format!("Asset not found: {}", trimmed).into_bytes())
-            .unwrap();
+        return build_protocol_response(
+            404,
+            "text/plain",
+            format!("Asset not found: {}", trimmed).into_bytes(),
+            None,
+        );
     }
 
     let canonical_target = match target_file.canonicalize() {
@@ -425,12 +447,12 @@ pub fn handle_asset_protocol_request(
     };
 
     if !canonical_target.starts_with(&canonical_root) {
-        return axum::http::Response::builder()
-            .status(403)
-            .header("Content-Type", "text/plain")
-            .header("Access-Control-Allow-Origin", "*")
-            .body(b"Access denied: asset path outside workspace boundary".to_vec())
-            .unwrap();
+        return build_protocol_response(
+            403,
+            "text/plain",
+            b"Access denied: asset path outside workspace boundary".to_vec(),
+            None,
+        );
     }
 
     let mime = mime_guess::from_path(&canonical_target)
@@ -438,19 +460,13 @@ pub fn handle_asset_protocol_request(
         .to_string();
 
     match fs::read(&canonical_target) {
-        Ok(bytes) => axum::http::Response::builder()
-            .status(200)
-            .header("Content-Type", mime)
-            .header("Access-Control-Allow-Origin", "*")
-            .header("Cache-Control", "public, max-age=3600")
-            .body(bytes)
-            .unwrap(),
-        Err(err) => axum::http::Response::builder()
-            .status(500)
-            .header("Content-Type", "text/plain")
-            .header("Access-Control-Allow-Origin", "*")
-            .body(format!("Failed to read asset: {}", err).into_bytes())
-            .unwrap(),
+        Ok(bytes) => build_protocol_response(200, &mime, bytes, Some("public, max-age=3600")),
+        Err(err) => build_protocol_response(
+            500,
+            "text/plain",
+            format!("Failed to read asset: {}", err).into_bytes(),
+            None,
+        ),
     }
 }
 

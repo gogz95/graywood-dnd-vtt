@@ -326,9 +326,26 @@ pub async fn serve_asset(
     AxumPath(path): AxumPath<String>,
     headers: HeaderMap,
 ) -> Result<Response<Body>, StatusCode> {
-    let clean_path = path.trim_start_matches('/');
-    if clean_path.contains("..") {
+    let clean_path = path.trim_start_matches(['/', '\\']);
+    if clean_path.is_empty()
+        || clean_path.contains("..")
+        || clean_path.contains('\0')
+        || clean_path.contains('\\')
+    {
         return Err(StatusCode::FORBIDDEN);
+    }
+
+    let rel_path = Path::new(clean_path);
+    for comp in rel_path.components() {
+        match comp {
+            std::path::Component::Normal(seg) => {
+                let s = seg.to_string_lossy();
+                if s.starts_with('.') {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+            }
+            _ => return Err(StatusCode::FORBIDDEN),
+        }
     }
 
     let active_root = {
@@ -343,18 +360,46 @@ pub async fn serve_asset(
         assets_dir.join(clean_path)
     };
 
+    let is_sensitive_root_file = |p: &Path| -> bool {
+        let fname = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        fname == "db_dump.json"
+            || matches!(
+                ext.as_str(),
+                "db" | "sqlite" | "sqlite3" | "db-wal" | "db-shm" | "db-journal"
+            )
+    };
+
     let file_path = if target_file.exists() && target_file.is_file() {
         target_file
     } else {
         let alt = active_root.join(clean_path);
-        if alt.exists() && alt.is_file() {
+        if alt.exists() && alt.is_file() && !is_sensitive_root_file(&alt) {
             alt
         } else {
             return Err(StatusCode::NOT_FOUND);
         }
     };
 
-    let content = fs::read(&file_path)
+    let canonical_root = active_root
+        .canonicalize()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let canonical_file = file_path
+        .canonicalize()
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if !canonical_file.starts_with(&canonical_root) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let content = fs::read(&canonical_file)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
