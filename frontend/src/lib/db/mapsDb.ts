@@ -40,6 +40,9 @@ export interface AtlasPin {
   /** ID of the linked atlas_map / battlemap_scene / journal_entry */
   targetId: string;
   iconEmoji?: string;
+  visibility?: 'dm' | 'players' | 'shared-on-reveal';
+  revealed?: boolean;
+  minZoom?: number;
   createdAt: number;
 }
 

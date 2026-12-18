@@ -96,8 +96,12 @@ export function preClassifyWithWorker(
   file: File | Blob,
   fileName: string,
   onProgress?: ProgressCallback,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  signal?: AbortSignal
 ): Promise<PreClassifySuccess> {
+  if (signal?.aborted) {
+    return Promise.reject(new DOMException('Ingestion cancelled', 'AbortError'));
+  }
   if (file.size === 0) {
     return Promise.reject(new Error(`Source file "${fileName}" is empty (0 B) or unreadable.`));
   }
@@ -115,9 +119,14 @@ export function preClassifyWithWorker(
     let settled = false;
     const taskId = `pre-${Date.now()}-${seq++}`;
 
+    const onAbort = () => {
+      settleReject(new DOMException(`Cancelled pre-classification for ${fileName}`, 'AbortError'));
+    };
+
     const cleanup = () => {
       active.removeEventListener('message', onMessage);
       active.removeEventListener('error', onError);
+      signal?.removeEventListener('abort', onAbort);
       window.clearTimeout(timer);
     };
     const settleResolve = (value: PreClassifySuccess) => {
@@ -145,13 +154,18 @@ export function preClassifyWithWorker(
       const data = event.data;
       if (!data || typeof data !== 'object') return;
 
-      if (data.type === 'PROGRESS' && 'fileName' in data && data.fileName === fileName) {
+      if (
+        data.type === 'PROGRESS' &&
+        (data.taskId ? data.taskId === taskId : 'fileName' in data && data.fileName === fileName)
+      ) {
         onProgress?.(data.progressPercent ?? 0, data.currentStep ?? 'Pre-classifying…');
         return;
       }
 
       if (data.type === 'COMPLETE') {
-        const match = data.results?.find((r) => r.fileName === fileName);
+        const match = data.results?.find((r) =>
+          r.taskId ? r.taskId === taskId : r.fileName === fileName
+        );
         if (match) {
           settleResolve({
             status: 'classified',
@@ -162,7 +176,9 @@ export function preClassifyWithWorker(
           });
           return;
         }
-        const artifact = data.unparsedArtifacts?.find((a) => a.fileName === fileName);
+        const artifact = data.unparsedArtifacts?.find((a) =>
+          a.taskId ? a.taskId === taskId : a.fileName === fileName
+        );
         if (artifact) {
           settleReject(new Error(artifact.error || `Worker could not parse ${fileName}`));
         }
@@ -171,6 +187,7 @@ export function preClassifyWithWorker(
 
     active.addEventListener('message', onMessage);
     active.addEventListener('error', onError);
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     readAsArrayBuffer(sliceForWorker).then(
       (buffer) => {

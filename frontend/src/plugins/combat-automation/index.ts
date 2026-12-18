@@ -116,8 +116,15 @@ export const combatAutomationPlugin: VttPlugin = {
             .replace(/"/g, '&quot;');
         }
 
+        let lastSnapshotKey = '';
+
         function updateConcentrationToasts() {
           const prompts = concentrationAndRestEngine.pendingPrompts;
+          const snapshotKey = prompts.map((p) => `${p.id}:${p.dc}:${p.damageTaken}`).join('|');
+          if (snapshotKey === lastSnapshotKey) {
+            return;
+          }
+          lastSnapshotKey = snapshotKey;
           if (prompts.length === 0) {
             toastContainer.innerHTML = '';
             return;
@@ -196,8 +203,15 @@ export const combatAutomationPlugin: VttPlugin = {
     }
   ],
   onInit(context: PluginContext) {
-    context.on<any>('DAMAGE_APPLIED', (payload) => {
+    damageUnsub?.();
+    damageUnsub = context.on<any>('DAMAGE_APPLIED', (payload) => {
       handleDamageEvent(payload, context);
     });
+  },
+  onDestroy() {
+    damageUnsub?.();
+    damageUnsub = null;
   }
 };
+
+let damageUnsub: (() => void) | null = null;

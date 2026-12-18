@@ -15,6 +15,7 @@
     parentContainer: Container | null;
     isDmView?: boolean;
     gridSize?: number;
+    viewportZoom?: number;
     screenToWorld: (screenX: number, screenY: number) => { x: number; y: number };
   }
 
@@ -23,6 +24,7 @@
     parentContainer,
     isDmView = true,
     gridSize = 60,
+    viewportZoom = 1,
     screenToWorld,
   }: Props = $props();
 
@@ -170,9 +172,15 @@
     dmDrawingContainer.addChild(dmT);
 
     for (const d of drawingStore.drawings) {
-      if (d.layer === 'shared') {
+      if (d.minZoom !== undefined && viewportZoom < d.minZoom) continue;
+      if (d.type === 'text' && (d.fontSize ?? 14) * viewportZoom < 6) continue;
+      const isPlayerVisible =
+        d.layer === 'shared' ||
+        d.layer === 'players' ||
+        (d.layer === 'shared-on-reveal' && d.revealed === true);
+      if (isPlayerVisible) {
         renderDrawingOnPixi(sharedG, sharedT, d);
-      } else if (d.layer === 'dm' && isDmView) {
+      } else if (isDmView) {
         renderDrawingOnPixi(dmG, dmT, d);
       }
     }
@@ -473,6 +481,15 @@
           >
             <span>🌐</span>
             <span>Shared</span>
+          </button>
+          <button
+            type="button"
+            onclick={() => (drawingStore.activeLayer = 'shared-on-reveal')}
+            class="flex-1 py-1 px-2 rounded-lg font-semibold transition-all flex items-center justify-center gap-1
+              {drawingStore.activeLayer === 'shared-on-reveal' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400 hover:text-slate-200'}"
+          >
+            <span>👁️</span>
+            <span>Reveal</span>
           </button>
           <button
             type="button"

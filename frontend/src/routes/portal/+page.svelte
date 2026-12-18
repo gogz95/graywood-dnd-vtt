@@ -11,6 +11,7 @@
   import WikilinkRenderer from '$lib/components/lore/WikilinkRenderer.svelte';
   import ConditionBadgeTooltip from '$lib/components/combat/ConditionBadgeTooltip.svelte';
   import { campaignStore } from '$lib/stores/campaignStore.svelte';
+  import { apiFetch } from '$lib/network/backendHealth';
   import { safeStorageGetItem } from '$lib/utils/safeStorage';
 
   interface PortalToken {
@@ -26,13 +27,34 @@
     isRevealed?: boolean;
     isPlayer?: boolean;
     isGmOnly?: boolean;
+    isHidden?: boolean;
+    is_hidden?: boolean;
+    hidden?: boolean;
+    invisible?: boolean;
+    isVisible?: boolean;
+    is_visible?: boolean;
     conditions?: string[];
+  }
+
+  function isPortalTokenHidden(t: PortalToken): boolean {
+    const lower = (t.name || '').toLowerCase();
+    return Boolean(
+      t.isGmOnly ||
+        t.isHidden ||
+        t.is_hidden ||
+        t.hidden ||
+        t.invisible ||
+        t.isVisible === false ||
+        t.is_visible === false ||
+        lower.includes('(hidden)') ||
+        lower.includes('[secret]')
+    );
   }
 
   // Authentication state
   let isAuthenticated = $state(false);
   let enteredPin = $state('');
-  let expectedPin = $state(safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '1337');
+  let expectedPin = $state(safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '');
   let authError = $state<string | null>(null);
 
   function getValidPins(): Set<string> {
@@ -238,7 +260,7 @@
 
     // 4. Draw Tokens in Pure World Coordinates
     for (const token of tokens) {
-      if (token.isGmOnly) continue;
+      if (isPortalTokenHidden(token)) continue;
 
       const r = (token.size * gridSize) / 2;
       ctx.save();
@@ -391,25 +413,77 @@
   }
 
   // ── Authentication & Connection ─────────────────────────────────────────────
-  function verifyPin() {
+  function verifyPinViaServer(pin: string): Promise<boolean> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        window.removeEventListener('sync:auth:success', onSuccess);
+        window.removeEventListener('sync:auth:failure', onFailure);
+        clearTimeout(timer);
+      };
+      const onSuccess = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(true);
+      };
+      const onFailure = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(false);
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        resolve(false);
+      }, 3000);
+
+      window.addEventListener('sync:auth:success', onSuccess);
+      window.addEventListener('sync:auth:failure', onFailure);
+      syncClient.connect(window.location.hostname || 'localhost', undefined, pin);
+    });
+  }
+
+  async function verifyPin() {
     const trimmed = enteredPin.trim();
-    if (/^\d{4}$/.test(trimmed) && getValidPins().has(trimmed)) {
+    if (!/^\d{4}$/.test(trimmed)) {
+      authError = 'Invalid 4-digit table PIN';
+      return;
+    }
+
+    const healthRes = await apiFetch('/api/health').catch(() => null);
+    if (healthRes && healthRes.ok) {
+      const ok = await verifyPinViaServer(trimmed);
+      if (ok) {
+        isAuthenticated = true;
+        authError = null;
+      } else {
+        syncClient.disconnect(true);
+        isAuthenticated = false;
+        authError = 'Invalid 4-digit table PIN';
+      }
+      return;
+    }
+
+    if (getValidPins().has(trimmed)) {
       isAuthenticated = true;
       authError = null;
-      syncClient.connect(window.location.hostname || 'localhost');
+      syncClient.connect(window.location.hostname || 'localhost', undefined, trimmed);
     } else {
       authError = 'Invalid 4-digit table PIN';
     }
   }
 
   onMount(() => {
-    expectedPin = safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '1337';
+    expectedPin = safeStorageGetItem('vtt_active_pin') || campaignStore.masterPin || '';
     // Check for PIN in query parameters (e.g. /portal?pin=1357)
     const params = new URLSearchParams(window.location.search);
     const pinParam = params.get('pin');
     if (pinParam) {
       enteredPin = pinParam;
-      verifyPin();
+      void verifyPin();
     }
 
     if (canvasEl) {

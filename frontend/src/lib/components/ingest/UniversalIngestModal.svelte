@@ -410,6 +410,14 @@
                   <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800 animate-pulse">
                     Routing...
                   </span>
+                {:else if item.status === 'needs_ocr'}
+                  <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800/60 font-bold">
+                    Needs OCR
+                  </span>
+                {:else if item.status === 'cancelled'}
+                  <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700 font-bold">
+                    Cancelled
+                  </span>
                 {:else if item.status === 'done'}
                   {@const isNarrative = item.resultSummary?.includes('No statblocks found') || item.resultSummary?.includes('Narrative/Reference Source')}
                   <span class="text-[10px] font-mono px-2 py-0.5 rounded border font-bold {isNarrative ? 'bg-amber-950 text-amber-300 border-amber-800/60' : 'bg-emerald-950 text-emerald-400 border-emerald-800/60'}">
@@ -444,6 +452,16 @@
         </div>
 
         <div class="flex items-center gap-2">
+          {#if ingestPipelineStore.isProcessing}
+            <button
+              type="button"
+              onclick={() => ingestPipelineStore.cancelIngestion()}
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold text-rose-300 hover:text-rose-200 bg-rose-950/40 hover:bg-rose-900/50 border border-rose-800/60 transition-colors"
+            >
+              Cancel
+            </button>
+          {/if}
+
           {#if ingestPipelineStore.errorCount > 0 && !ingestPipelineStore.isProcessing}
             <button
               type="button"
@@ -454,7 +472,31 @@
             </button>
           {/if}
 
-          {#if ingestPipelineStore.doneCount > 0 || ingestPipelineStore.errorCount > 0}
+          {#if ingestPipelineStore.doneCount > 0 && !ingestPipelineStore.isProcessing}
+            <button
+              type="button"
+              onclick={async () => {
+                const { manifest, entitiesJsonl } = await ingestPipelineStore.exportStagedPack();
+                for (const [name, content, type] of [
+                  ['pack.manifest.json', JSON.stringify(manifest, null, 2), 'application/json'],
+                  ['entities.jsonl', entitiesJsonl, 'application/x-ndjson'],
+                ] as const) {
+                  const blob = new Blob([content], { type });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = name;
+                  a.click();
+                  setTimeout(() => URL.revokeObjectURL(url), 1000);
+                }
+              }}
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-300 hover:text-emerald-200 bg-emerald-950/40 hover:bg-emerald-900/50 border border-emerald-800/60 transition-colors"
+            >
+              Export Pack
+            </button>
+          {/if}
+
+          {#if ingestPipelineStore.doneCount > 0}
             <button
               type="button"
               onclick={() => ingestPipelineStore.clearCompleted()}

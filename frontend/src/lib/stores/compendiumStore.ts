@@ -171,22 +171,25 @@ export async function saveCompendiumItem(item: CustomItemDefinition): Promise<Cu
 
   if (typeof fetch !== 'undefined') {
     try {
-      await fetch('/api/compendium/items', {
+      const res = await fetch('/api/compendium/items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: saved.id,
           name: saved.name,
-          type: saved.type,
+          item_type: saved.type,
           rarity: saved.rarity,
-          cost_gp: saved.costGp || 0,
+          cost: `${saved.costGp || 0} gp`,
           weight: saved.weight,
-          description: saved.description,
+          description_text: saved.description,
           source: 'Compendium Store'
         })
       });
-    } catch {
-      // offline fallback
+      if (!res.ok) {
+        console.warn(`[compendiumStore] SQLite item sync returned HTTP ${res.status}`);
+      }
+    } catch (err) {
+      console.warn('[compendiumStore] SQLite item sync unavailable (offline):', err);
     }
   }
 

@@ -10,6 +10,7 @@ export interface IngestionWorkerTask {
 
 export interface IngestionProgressEvent {
   type: 'PROGRESS';
+  taskId?: string;
   fileName: string;
   progressPercent: number;
   currentStep: string;
@@ -18,12 +19,14 @@ export interface IngestionProgressEvent {
 export interface IngestionCompleteEvent {
   type: 'COMPLETE';
   results: Array<{
+    taskId?: string;
     fileName: string;
     detectedFormat: string;
     chunksCount: number;
     entitiesCount: number;
   }>;
   unparsedArtifacts: Array<{
+    taskId?: string;
     fileName: string;
     rawFragment: string;
     error: string;
@@ -116,6 +119,7 @@ if (typeof self !== 'undefined' && typeof (self as any).postMessage === 'functio
 
       self.postMessage({
         type: 'PROGRESS',
+        taskId: task.id,
         fileName: task.name,
         progressPercent,
         currentStep: `Sniffing magic format for ${task.name}…`,
@@ -125,6 +129,7 @@ if (typeof self !== 'undefined' && typeof (self as any).postMessage === 'functio
 
       self.postMessage({
         type: 'PROGRESS',
+        taskId: task.id,
         fileName: task.name,
         progressPercent,
         currentStep: `Processing layout & validating schema (${format})…`,
@@ -138,6 +143,7 @@ if (typeof self !== 'undefined' && typeof (self as any).postMessage === 'functio
 
       // Record result
       results.push({
+        taskId: task.id,
         fileName: task.name,
         detectedFormat: format,
         chunksCount: textContent ? Math.ceil(textContent.length / 1500) : 1,

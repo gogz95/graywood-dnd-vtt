@@ -263,7 +263,7 @@ export function initWebSocket(pin?: string): void {
 
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = window.location.host;
-  const hasCachedSession = Boolean(cachedSessionId && cachedPlayerToken);
+  const hasCachedSession = Boolean(!pin && cachedSessionId && cachedPlayerToken);
   const wsUrl = hasCachedSession
     ? `${protocol}//${host}/ws?session_id=${encodeURIComponent(cachedSessionId!)}&token=${encodeURIComponent(cachedPlayerToken!)}`
     : `${protocol}//${host}/ws${currentConnectedPin ? `?pin=${encodeURIComponent(currentConnectedPin)}` : ''}`;
@@ -285,9 +285,17 @@ export function initWebSocket(pin?: string): void {
         reconnectTimer = null;
       }
       if (typeof window !== 'undefined' && window.location) {
+        const p = window.location.pathname || '';
+        const role =
+          p.includes('display') || p.includes('projector')
+            ? 'display'
+            : p.includes('/play') || p.includes('/portal') || p.includes('/mobile')
+              ? 'player'
+              : 'controller';
         nextSocket.send(JSON.stringify({
           type: 'CLIENT_HELLO',
-          role: window.location.pathname?.includes('display') ? 'display' : 'controller'
+          role,
+          ...(currentConnectedPin ? { pin: currentConnectedPin } : {})
         }));
       }
       if (currentConnectedPin) {
@@ -549,6 +557,7 @@ export function handleIncomingWsEvent(event: WsEvent | any): boolean {
       }
       break;
 
+    case 'HANDOUT':
     case 'HANDOUT_BROADCAST':
       if (typeof window !== 'undefined') {
         try {

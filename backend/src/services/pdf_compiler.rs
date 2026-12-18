@@ -347,15 +347,108 @@ pub fn parse_page_text_layout(bytes: &[u8], page_num: usize) -> PageTextLayout {
         if in_text && bytes[i] == b'(' {
             i += 1;
             let mut str_buf = Vec::new();
-            while i < len && bytes[i] != b')' {
+            let mut paren_depth: usize = 0;
+            while i < len {
                 if bytes[i] == b'\\' && i + 1 < len {
                     i += 1;
+                    match bytes[i] {
+                        b'n' => str_buf.push(b'\n'),
+                        b'r' => str_buf.push(b'\r'),
+                        b't' => str_buf.push(b'\t'),
+                        b'b' => str_buf.push(0x08),
+                        b'f' => str_buf.push(0x0c),
+                        b'(' | b')' | b'\\' => str_buf.push(bytes[i]),
+                        b'\r' => {
+                            if i + 1 < len && bytes[i + 1] == b'\n' {
+                                i += 1;
+                            }
+                        }
+                        b'\n' => {}
+                        c if (b'0'..=b'7').contains(&c) => {
+                            let mut val = c - b'0';
+                            for _ in 0..2 {
+                                if i + 1 < len && (b'0'..=b'7').contains(&bytes[i + 1]) {
+                                    i += 1;
+                                    val = val.wrapping_mul(8).wrapping_add(bytes[i] - b'0');
+                                } else {
+                                    break;
+                                }
+                            }
+                            str_buf.push(val);
+                        }
+                        other => str_buf.push(other),
+                    }
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b'(' {
+                    paren_depth += 1;
+                    str_buf.push(b'(');
+                    i += 1;
+                    continue;
+                }
+                if bytes[i] == b')' {
+                    if paren_depth == 0 {
+                        break;
+                    }
+                    paren_depth -= 1;
+                    str_buf.push(b')');
+                    i += 1;
+                    continue;
                 }
                 str_buf.push(bytes[i]);
                 i += 1;
             }
-            if let Ok(fragment_str) = String::from_utf8(str_buf) {
-                let cleaned = fragment_str.trim();
+            let decoded = if str_buf.starts_with(&[0xFE, 0xFF]) {
+                let (pairs, _) = str_buf[2..].as_chunks::<2>();
+                let u16s: Vec<u16> = pairs
+                    .iter()
+                    .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                    .collect();
+                String::from_utf16_lossy(&u16s)
+            } else {
+                String::from_utf8_lossy(&str_buf).into_owned()
+            };
+            let cleaned = decoded.trim();
+            if !cleaned.is_empty() {
+                fragments.push(TextFragment {
+                    text: cleaned.to_string(),
+                    x: cur_x,
+                    y: cur_y,
+                });
+            }
+        } else if in_text && bytes[i] == b'<' && !(i + 1 < len && bytes[i + 1] == b'<') {
+            i += 1;
+            let mut hex_digits = Vec::new();
+            while i < len && bytes[i] != b'>' {
+                if bytes[i].is_ascii_hexdigit() {
+                    hex_digits.push(bytes[i]);
+                }
+                i += 1;
+            }
+            if !hex_digits.is_empty() {
+                if hex_digits.len() % 2 == 1 {
+                    hex_digits.push(b'0');
+                }
+                let (hex_pairs, _) = hex_digits.as_chunks::<2>();
+                let raw: Vec<u8> = hex_pairs
+                    .iter()
+                    .filter_map(|pair| {
+                        let s = std::str::from_utf8(pair).ok()?;
+                        u8::from_str_radix(s, 16).ok()
+                    })
+                    .collect();
+                let decoded = if raw.starts_with(&[0xFE, 0xFF]) {
+                    let (u16_pairs, _) = raw[2..].as_chunks::<2>();
+                    let u16s: Vec<u16> = u16_pairs
+                        .iter()
+                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .collect();
+                    String::from_utf16_lossy(&u16s)
+                } else {
+                    String::from_utf8_lossy(&raw).into_owned()
+                };
+                let cleaned = decoded.trim();
                 if !cleaned.is_empty() {
                     fragments.push(TextFragment {
                         text: cleaned.to_string(),
@@ -668,7 +761,7 @@ pub async fn compile_sourcebook_streaming(
     };
     let total_pages = page_slices.len().max(toc_pages);
 
-    let cache_tokens_dir = workspace_root.join(".graywood/cache/tokens");
+    let _cache_tokens_dir = workspace_root.join(".graywood/cache/tokens");
     let db_path = workspace_root.join(".graywood/index.sqlite");
     let conn = Connection::open(&db_path)
         .map_err(|e| format!("Failed to open workspace index.sqlite: {}", e))?;
@@ -687,13 +780,6 @@ pub async fn compile_sourcebook_streaming(
 
         for bp in matched_blueprints {
             let mechanics = extract_mechanics_from_text(&reconstructed_text, Some(bp));
-
-            // Generate circular token WebP
-            let _token_path = generate_circular_token_webp(bp.id, &cache_tokens_dir)?;
-            let token_asset_url = format!(
-                "graywood-asset://localhost/.graywood/cache/tokens/{}.webp",
-                bp.id
-            );
 
             let provenance = EntityProvenance {
                 file_rel: file_rel_path.to_string(),
@@ -720,7 +806,7 @@ pub async fn compile_sourcebook_streaming(
                 is_activated: 1,
                 provenance,
                 mechanics,
-                token_asset: Some(token_asset_url),
+                token_asset: None,
             };
 
             activated_entities.push(record);
@@ -733,7 +819,7 @@ pub async fn compile_sourcebook_streaming(
                     total_pages,
                     entity_name: Some(bp.name.to_string()),
                     is_activated: true,
-                    token_generated: true,
+                    token_generated: false,
                 },
             );
         }
@@ -745,6 +831,12 @@ pub async fn compile_sourcebook_streaming(
             current_page,
         );
 
+        let fallback_mechanics = if !extracted_entities.is_empty() {
+            Some(extract_mechanics_from_text(&reconstructed_text, None))
+        } else {
+            None
+        };
+
         for ext in extracted_entities {
             // Avoid duplicate insertion if already matched by blueprint
             if activated_entities
@@ -753,12 +845,6 @@ pub async fn compile_sourcebook_streaming(
             {
                 continue;
             }
-
-            let _ = generate_circular_token_webp(&ext.id, &cache_tokens_dir);
-            let token_asset_url = format!(
-                "graywood-asset://localhost/.graywood/cache/tokens/{}.webp",
-                ext.id
-            );
 
             let provenance_json = serde_json::to_string(&ext.provenance)
                 .map_err(|e| format!("Failed to serialize provenance: {}", e))?;
@@ -793,6 +879,27 @@ pub async fn compile_sourcebook_streaming(
                 .get("speed")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
+            let stats_val = ext
+                .mechanics
+                .get("stats")
+                .and_then(|v| serde_json::from_value::<AbilityScores>(v.clone()).ok())
+                .or_else(|| fallback_mechanics.as_ref().and_then(|f| f.stats.clone()));
+            let attack_bonus_val = ext
+                .mechanics
+                .get("attack_bonus")
+                .and_then(|v| v.as_i64())
+                .map(|v| v as i32)
+                .or_else(|| fallback_mechanics.as_ref().and_then(|f| f.attack_bonus));
+            let damage_formula_val = ext
+                .mechanics
+                .get("damage_formula")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .or_else(|| {
+                    fallback_mechanics
+                        .as_ref()
+                        .and_then(|f| f.damage_formula.clone())
+                });
             let cr_val = ext
                 .mechanics
                 .get("cr")
@@ -809,12 +916,12 @@ pub async fn compile_sourcebook_streaming(
                     ac: ac_val,
                     hp: hp_val,
                     speed: speed_val,
-                    stats: None,
-                    attack_bonus: None,
-                    damage_formula: None,
+                    stats: stats_val,
+                    attack_bonus: attack_bonus_val,
+                    damage_formula: damage_formula_val,
                     cr: cr_val,
                 },
-                token_asset: Some(token_asset_url),
+                token_asset: None,
             };
 
             activated_entities.push(record);
@@ -827,7 +934,7 @@ pub async fn compile_sourcebook_streaming(
                     total_pages,
                     entity_name: Some(ext.name),
                     is_activated: true,
-                    token_generated: true,
+                    token_generated: false,
                 },
             );
         }

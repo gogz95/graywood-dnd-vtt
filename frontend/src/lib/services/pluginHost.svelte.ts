@@ -16,6 +16,8 @@ import type { ViewportProvider } from '$lib/types/viewport';
 import { sendWsEvent } from '../../stores/websocketStore';
 import { tokenStore } from '$lib/stores/tokenStore.svelte';
 import { mapStore } from '$lib/stores/mapStore.svelte';
+import { combatStore } from '$lib/stores/combatStore.svelte';
+import { systemBus, type SystemBusEventType, type SystemBusPayloads } from '$lib/services/systemBus';
 import { apiFetch } from '$lib/network/backendHealth';
 import {
   safeStorageGetItem,
@@ -142,6 +144,7 @@ export class PluginRegistry {
   private initializingIds = new Set<string>();
   private bootPromises = new Set<Promise<unknown>>();
   private skipAutoEnableDuringLazyRegister = false;
+  private isBridgingBus = false;
 
   get commands(): AddonCommand[] {
     return Array.from(this.commandsMap.values());
@@ -149,6 +152,33 @@ export class PluginRegistry {
 
   constructor() {
     this.loadPersistedState();
+    this.initBridges();
+  }
+
+  private initBridges(): void {
+    const bridgedEvents: SystemBusEventType[] = [
+      'COMBAT_START',
+      'COMBAT_END',
+      'TOKEN_SELECT',
+      'DAMAGE_APPLIED',
+      'SCENE_CHANGE',
+      'REST_COMPLETED',
+    ];
+    for (const evType of bridgedEvents) {
+      systemBus.on(evType, (payload) => {
+        if (this.isBridgingBus) return;
+        this.isBridgingBus = true;
+        try {
+          this.emit(evType, payload, false);
+          if (evType === 'TOKEN_SELECT') {
+            this.emit('TOKEN_SELECTED', payload, false);
+          }
+        } finally {
+          this.isBridgingBus = false;
+        }
+      });
+    }
+
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('vtt:plugin-event', (ev: any) => {
         const detail = ev.detail;
@@ -277,6 +307,25 @@ export class PluginRegistry {
         } catch (err) {
           console.error(`[PluginRegistry] Error handling event "${event}":`, err);
         }
+      }
+    }
+    if (event === 'NOTIFICATION' && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('vtt:toast', { detail: payload }));
+    }
+    if (
+      !this.isBridgingBus &&
+      (event === 'COMBAT_START' ||
+        event === 'COMBAT_END' ||
+        event === 'TOKEN_SELECT' ||
+        event === 'DAMAGE_APPLIED' ||
+        event === 'SCENE_CHANGE' ||
+        event === 'REST_COMPLETED')
+    ) {
+      this.isBridgingBus = true;
+      try {
+        systemBus.emit(event as SystemBusEventType, payload as SystemBusPayloads[SystemBusEventType]);
+      } finally {
+        this.isBridgingBus = false;
       }
     }
     if (broadcastLan) {
@@ -594,7 +643,7 @@ export class PluginRegistry {
   createContext(pluginId: string): PluginContext {
     return {
       activeSceneId: () => mapStore.activeMapId || null,
-      activeTurnActorId: () => null,
+      activeTurnActorId: () => combatStore.activeCombatant?.tokenId ?? null,
       rollDice: (formula: string, label?: string) => {
         sendWsEvent('DICE_ROLL', { formula, label });
       },
@@ -776,6 +825,7 @@ export class PluginRegistry {
   // ── Dynamic External Plugin Runtime Sideloading ──────────────────────────
 
   async loadExternalPlugins(): Promise<void> {
+    if (this.isBarebonesMode) return;
     try {
       const res = await apiFetch('/api/plugins/external');
       if (!res || !res.ok) return;

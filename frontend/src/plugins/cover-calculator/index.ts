@@ -119,6 +119,10 @@ export const coverCalculatorPlugin: VttPlugin = {
           context.on('TOKEN_SELECTED', () => {
             isApplied = false;
             renderPill();
+          }),
+          context.on('TOKEN_SELECT', () => {
+            isApplied = false;
+            renderPill();
           })
         ];
 

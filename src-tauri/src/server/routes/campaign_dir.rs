@@ -772,7 +772,7 @@ pub async fn export_campaign_bundle(
         }
         p
     } else {
-        let backups_dir = PathBuf::from("./backups");
+        let backups_dir = crate::server::resolve_data_subdir("backups");
         let _ = std::fs::create_dir_all(&backups_dir);
         backups_dir.join(&default_filename)
     };
@@ -1123,7 +1123,7 @@ pub async fn import_campaign_bundle(
             ));
         }
         if p.is_relative() {
-            let campaigns_root = PathBuf::from("./campaigns");
+            let campaigns_root = crate::server::resolve_data_subdir("campaigns");
             std::fs::create_dir_all(&campaigns_root).map_err(|e| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -1136,7 +1136,7 @@ pub async fn import_campaign_bundle(
         }
     } else {
         let safe_name = campaign_name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_");
-        PathBuf::from("./campaigns").join(safe_name)
+        crate::server::resolve_data_subdir("campaigns").join(safe_name)
     };
 
     std::fs::create_dir_all(&target_dir).map_err(|e| {
@@ -1614,6 +1614,102 @@ pub async fn save_map_vector_geometry_endpoint(
         "success": true,
         "map_id": payload.map_id,
         "walls_saved": count
+    })))
+}
+
+fn sanitize_map_id(raw: &str) -> Result<String, StatusCode> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+        || trimmed.contains("..")
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(trimmed.to_string())
+}
+
+pub async fn get_map_props(
+    State(state): State<AppState>,
+    Path(map_id): Path<String>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let safe_id = sanitize_map_id(&map_id)?;
+    let guard = state.campaign_dir.read().await;
+    let base_dir = guard.clone().unwrap_or_else(|| state.assets_dir.clone());
+    drop(guard);
+
+    let props_file = base_dir
+        .join("maps")
+        .join(format!("{}.props.json", safe_id));
+    if !props_file.exists() || !props_file.is_file() {
+        return Ok(Json(serde_json::json!([])));
+    }
+
+    let canonical_base = base_dir
+        .canonicalize()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let canonical_file = props_file
+        .canonicalize()
+        .map_err(|_| StatusCode::NOT_FOUND)?;
+    if !canonical_file.starts_with(&canonical_base) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let content = tokio::fs::read_to_string(&canonical_file)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let parsed: serde_json::Value =
+        serde_json::from_str(&content).unwrap_or_else(|_| serde_json::json!([]));
+    if parsed.is_array() {
+        Ok(Json(parsed))
+    } else {
+        Ok(Json(serde_json::json!([])))
+    }
+}
+
+pub async fn save_map_props(
+    State(state): State<AppState>,
+    Path(map_id): Path<String>,
+    Json(props): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
+    let safe_id = sanitize_map_id(&map_id)?;
+    if !props.is_array() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let serialized = serde_json::to_vec(&props).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if serialized.len() > 10 * 1024 * 1024 {
+        return Err(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    let guard = state.campaign_dir.read().await;
+    let base_dir = guard.clone().unwrap_or_else(|| state.assets_dir.clone());
+    drop(guard);
+
+    let maps_dir = base_dir.join("maps");
+    tokio::fs::create_dir_all(&maps_dir)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let canonical_base = base_dir
+        .canonicalize()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let canonical_maps = maps_dir
+        .canonicalize()
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if !canonical_maps.starts_with(&canonical_base) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+
+    let props_file = canonical_maps.join(format!("{}.props.json", safe_id));
+    tokio::fs::write(&props_file, serialized)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(serde_json::json!({
+        "success": true,
+        "map_id": safe_id,
+        "count": props.as_array().map(|a| a.len()).unwrap_or(0)
     })))
 }
 

@@ -1,3 +1,5 @@
+import { audioEngine as unifiedAudioEngine } from '../audio/AudioEngine';
+
 // frontend/src/lib/services/audioStemMixer.ts
 // Multi-Track Ambient Stem Audio Mixer with 2.5s Equal-Power Crossfading and Procedural One-Shots
 
@@ -71,11 +73,15 @@ export class AudioStemMixer {
     if (this.duckingBus) return this.duckingBus;
     if (typeof window === 'undefined') return null;
 
-    const AC = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AC) return null;
+    this.audioCtx = unifiedAudioEngine.getSharedContext();
+    if (!this.audioCtx) {
+      const AC = window.AudioContext || (window as any).webkitAudioContext;
+      if (!AC) return null;
+      this.audioCtx = new AC();
+    }
+    if (!this.audioCtx || typeof this.audioCtx.createGain !== 'function') return null;
 
     try {
-      this.audioCtx = new AC();
       this.duckingBus = this.audioCtx.createGain();
       this.duckingBus.gain.setValueAtTime(1.0, this.audioCtx.currentTime);
       this.duckingBus.connect(this.audioCtx.destination);
@@ -93,6 +99,7 @@ export class AudioStemMixer {
    * - Smoothly restore gain back to 1.0 (0 dB) over 250ms.
    */
   public triggerCombatImpactDucking(): void {
+    unifiedAudioEngine.duckAmbience(450, 0.63);
     const bus = this.getDuckingBus();
     if (bus && this.audioCtx) {
       try {
@@ -299,6 +306,10 @@ export class AudioStemMixer {
 
   public stopAll(): void {
     this.clearOneShotTimers();
+    if (this.duckingRestoreTimer) {
+      clearTimeout(this.duckingRestoreTimer);
+      this.duckingRestoreTimer = null;
+    }
     for (const ch of this.activeChannels.values()) {
       ch.audio.pause();
       ch.audio.src = '';

@@ -210,6 +210,7 @@ function sniffTextContent(text: string, filename: string): SniffResult {
   }
 
   const sourceBook = sanitizeSourceBook(filename);
+  const extractedRecords: NonNullable<SniffResult['extractedRecords']> = {};
 
   // 1. Check for Homebrewery / Markdown Monster Statblocks
   const monsterRegex = /\b(Armor Class|Hit Points|Speed|Challenge|STR\s+DEX\s+CON)\b/i;
@@ -217,13 +218,7 @@ function sniffTextContent(text: string, filename: string): SniffResult {
   if (isMonster) {
     const monsters = parseMarkdownMonsters(trimmed, sourceBook);
     if (monsters.length > 0) {
-      return {
-        type: 'monster',
-        confidence: 0.9,
-        format: 'homebrewery',
-        count: monsters.length,
-        extractedRecords: { monsters },
-      };
+      extractedRecords.monsters = monsters;
     }
   }
 
@@ -232,28 +227,40 @@ function sniffTextContent(text: string, filename: string): SniffResult {
   if (spellRegex.test(trimmed)) {
     const spells = parseMarkdownSpells(trimmed, sourceBook);
     if (spells.length > 0) {
-      return {
-        type: 'spell',
-        confidence: 0.88,
-        format: 'homebrewery',
-        count: spells.length,
-        extractedRecords: { spells },
-      };
+      extractedRecords.spells = spells;
     }
   }
 
-  // 3. Narrative Markdown (Hierarchies with #, ##, ### lacking combat statblocks)
-  if (trimmed.includes('#') && !isMonster) {
+  // 3. Narrative Markdown (Hierarchies with #, ##, ###)
+  if (trimmed.includes('#')) {
     const journals = chunkNarrativeMarkdown(trimmed, sourceBook);
     if (journals.length > 0) {
-      return {
-        type: 'journal',
-        confidence: 0.92,
-        format: 'narrative_md',
-        count: journals.length,
-        extractedRecords: { journals },
-      };
+      extractedRecords.journals = journals;
     }
+  }
+
+  const totalCount =
+    (extractedRecords.monsters?.length ?? 0) +
+    (extractedRecords.spells?.length ?? 0) +
+    (extractedRecords.journals?.length ?? 0);
+
+  if (totalCount > 0) {
+    const primaryType: DetectedContentType = extractedRecords.monsters?.length
+      ? 'monster'
+      : extractedRecords.spells?.length
+        ? 'spell'
+        : 'journal';
+    const primaryFormat =
+      primaryType === 'journal' && !extractedRecords.monsters?.length && !extractedRecords.spells?.length
+        ? 'narrative_md'
+        : 'homebrewery';
+    return {
+      type: primaryType,
+      confidence: 0.9,
+      format: primaryFormat,
+      count: totalCount,
+      extractedRecords,
+    };
   }
 
   return { type: 'unknown', confidence: 0.1, format: 'narrative_md', count: 0 };
@@ -271,29 +278,39 @@ export async function ingestClassifiedContent(
   }
 
   const recs = sniffResult.extractedRecords;
+  let totalCommitted = 0;
+  const destinations: string[] = [];
 
   if (recs.monsters && recs.monsters.length > 0) {
     const tagged = recs.monsters.map((m) => ({ ...m, packageId, origin: 'USER_IMPORT' as const }));
     await compendiumDb.monsters.bulkPut(tagged);
-    return { committedCount: tagged.length, destination: 'compendiumDb.monsters' };
+    totalCommitted += tagged.length;
+    destinations.push('compendiumDb.monsters');
   }
 
   if (recs.spells && recs.spells.length > 0) {
     const tagged = recs.spells.map((s) => ({ ...s, packageId, origin: 'USER_IMPORT' as const }));
     await compendiumDb.spells.bulkPut(tagged);
-    return { committedCount: tagged.length, destination: 'compendiumDb.spells' };
+    totalCommitted += tagged.length;
+    destinations.push('compendiumDb.spells');
   }
 
   if (recs.items && recs.items.length > 0) {
     const tagged = recs.items.map((i) => ({ ...i, packageId, origin: 'USER_IMPORT' as const }));
     await compendiumDb.items.bulkPut(tagged);
-    return { committedCount: tagged.length, destination: 'compendiumDb.items' };
+    totalCommitted += tagged.length;
+    destinations.push('compendiumDb.items');
   }
 
   if (recs.journals && recs.journals.length > 0) {
     const tagged = recs.journals.map((j) => ({ ...j, packageId }));
     await compendiumDb.journal.bulkPut(tagged);
-    return { committedCount: tagged.length, destination: 'compendiumDb.journal' };
+    totalCommitted += tagged.length;
+    destinations.push('compendiumDb.journal');
+  }
+
+  if (totalCommitted > 0) {
+    return { committedCount: totalCommitted, destination: destinations.join(', ') };
   }
 
   return { committedCount: 0, destination: 'none' };

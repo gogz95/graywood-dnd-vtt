@@ -16,6 +16,60 @@ export interface CampaignAsset {
   extension: string;
 }
 
+function normalizeBrowseEntry(entry: unknown): CampaignAsset | null {
+  if (typeof entry === 'string') {
+    const cleanRel = entry.trim().replace(/^\/+/, '').replace(/\\/g, '/');
+    if (!cleanRel) return null;
+    const parts = cleanRel.split('/');
+    const filename = parts[parts.length - 1] || cleanRel;
+    const dotIdx = filename.lastIndexOf('.');
+    const extension = dotIdx >= 0 ? filename.slice(dotIdx + 1).toLowerCase() : '';
+    const name = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+    const lower = cleanRel.toLowerCase();
+    const category: CampaignAsset['category'] = lower.includes('token')
+      ? 'token'
+      : lower.includes('prop')
+        ? 'prop'
+        : lower.includes('handout')
+          ? 'handout'
+          : 'map';
+    return {
+      id: cleanRel,
+      name,
+      filename,
+      relative_path: cleanRel,
+      url: `/api/campaign/assets/${encodeURI(cleanRel)}`,
+      category,
+      size_bytes: 0,
+      extension,
+    };
+  }
+
+  if (entry && typeof entry === 'object') {
+    const raw = entry as Partial<CampaignAsset>;
+    const rel = String(raw.relative_path || raw.url || raw.filename || '').trim();
+    const filename = String(raw.filename || rel.split('/').pop() || raw.name || '').trim();
+    if (!filename && !rel) return null;
+    const dotIdx = filename.lastIndexOf('.');
+    const extension = String(raw.extension || (dotIdx >= 0 ? filename.slice(dotIdx + 1) : '')).toLowerCase();
+    const cat = raw.category;
+    const category: CampaignAsset['category'] =
+      cat === 'map' || cat === 'token' || cat === 'prop' || cat === 'handout' ? cat : 'map';
+    return {
+      id: String(raw.id || rel || filename),
+      name: String(raw.name || (dotIdx > 0 ? filename.slice(0, dotIdx) : filename)),
+      filename,
+      relative_path: rel || filename,
+      url: String(raw.url || `/api/campaign/assets/${encodeURI(rel || filename)}`),
+      category,
+      size_bytes: typeof raw.size_bytes === 'number' ? raw.size_bytes : 0,
+      extension,
+    };
+  }
+
+  return null;
+}
+
 class AssetBrowserStore {
   isOpen = $state(false);
   isLoading = $state(false);
@@ -69,8 +123,11 @@ class AssetBrowserStore {
       if (!res) {
         this.errorMessage = 'Backend offline — local asset index unavailable';
       } else if (res.ok) {
-        const data = (await res.json()) as CampaignAsset[];
-        this.assets = Array.isArray(data) ? data : [];
+        const data = await res.json();
+        const rawList = Array.isArray(data) ? data : Array.isArray(data?.assets) ? data.assets : [];
+        this.assets = rawList
+          .map(normalizeBrowseEntry)
+          .filter((a: CampaignAsset | null): a is CampaignAsset => a !== null);
       } else {
         this.errorMessage = `Failed to index assets: HTTP ${res.status}`;
       }

@@ -30,8 +30,10 @@ const SESSION_STORAGE_KEYS = [
   'vtt_dm_name',
   'vtt_active_pin',
   'vtt_projector_state',
-  'vtt_canvas_state',
+  'vtt_battlemat_state',
 ];
+
+const ALLOWED_SESSION_STORAGE_KEY_SET = new Set<string>(SESSION_STORAGE_KEYS);
 
 /**
  * Exports entire campaign database and session storage into a .vttbundle ZIP archive.
@@ -97,11 +99,30 @@ export async function exportCampaignBundle(): Promise<Blob> {
  * Transactionally restores all tables and session keys from a .vttbundle File.
  */
 export async function importCampaignBundle(bundleFile: File | Blob): Promise<void> {
+  const headerBytes = new Uint8Array(await bundleFile.slice(0, 4).arrayBuffer());
+  const isZip =
+    headerBytes.length >= 4 &&
+    ((headerBytes[0] === 0x50 && headerBytes[1] === 0x4b && headerBytes[2] === 0x03 && headerBytes[3] === 0x04) ||
+      (headerBytes[0] === 0x50 && headerBytes[1] === 0x4b && headerBytes[2] === 0x05 && headerBytes[3] === 0x06));
+  if (!isZip) {
+    throw new Error('Invalid .vttbundle: unsupported archive signature (expected ZIP)');
+  }
+
   const zip = await JSZip.loadAsync(bundleFile);
 
   const manifestFile = zip.file('manifest.json');
   if (!manifestFile) {
     throw new Error('Invalid .vttbundle: missing manifest.json');
+  }
+  const rawManifest = await manifestFile.async('string');
+  const parsedManifest = JSON.parse(rawManifest) as Partial<CampaignBundleManifest>;
+  if (
+    !parsedManifest ||
+    parsedManifest.version !== '1.0' ||
+    typeof parsedManifest.campaignName !== 'string' ||
+    typeof parsedManifest.counts !== 'object'
+  ) {
+    throw new Error('Invalid .vttbundle: malformed manifest.json schema');
   }
 
   // 1. Restore Maps Database
@@ -147,11 +168,16 @@ export async function importCampaignBundle(bundleFile: File | Blob): Promise<voi
     const rawSession = await sessionJsonFile.async('string');
     const sessionData = JSON.parse(rawSession);
 
-    for (const [key, val] of Object.entries(sessionData)) {
+    for (const [rawKey, val] of Object.entries(sessionData)) {
+      const targetKey =
+        rawKey === 'vtt_canvas_state' && sessionData['vtt_battlemat_state'] === undefined
+          ? 'vtt_battlemat_state'
+          : rawKey;
+      if (!ALLOWED_SESSION_STORAGE_KEY_SET.has(targetKey)) continue;
       if (typeof val === 'string') {
-        localStorage.setItem(key, val);
+        localStorage.setItem(targetKey, val);
       } else {
-        localStorage.setItem(key, JSON.stringify(val));
+        localStorage.setItem(targetKey, JSON.stringify(val));
       }
     }
   }

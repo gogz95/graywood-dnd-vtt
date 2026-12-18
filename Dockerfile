@@ -36,9 +36,11 @@ WORKDIR /app
 COPY --from=rust-builder /src/src-tauri/target/release/graywood_server /usr/local/bin/graywood_server
 COPY --from=frontend-builder /src/frontend/dist /app/dist
 
-RUN mkdir -p /data/campaign /data/assets
+RUN mkdir -p /data/campaign /data/assets /data/plugins /data/backups /data/campaigns
 
 ENV GRAYWOOD_HOST=0.0.0.0:4242 \
+    GRAYWOOD_DATA_DIR=/data \
+    GRAYWOOD_CAMPAIGN_DIR=/data/campaign \
     GRAYWOOD_DB_PATH=/data/campaign.db \
     GRAYWOOD_ASSETS_DIR=/app/dist
 

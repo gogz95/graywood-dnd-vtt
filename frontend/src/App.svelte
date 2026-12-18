@@ -8,13 +8,7 @@
   import ErrorBoundary from './lib/components/system/ErrorBoundary.svelte';
   import MapViewportHost from './lib/components/canvas/MapViewportHost.svelte';
   import { pluginHost } from './lib/services/pluginHost.svelte';
-  import { tactical2dProvider } from './plugins/viewports/tactical-2d';
-  import { tactical3dProvider } from './plugins/viewports/tactical-3d';
   import type { MapSceneData } from './lib/types/viewport';
-
-  // Wire standard viewport providers
-  pluginHost.registerViewport(tactical2dProvider);
-  pluginHost.registerViewport(tactical3dProvider);
 
   type Route = 'workspace' | 'play' | 'projector' | 'mobile' | 'portal' | 'display';
 
@@ -65,6 +59,20 @@
     updateRoute();
     window.addEventListener('popstate', updateRoute);
     window.addEventListener('hashchange', updateRoute);
+
+    if (!pluginHost.isBarebonesMode) {
+      Promise.all([
+        import('./plugins/viewports/tactical-2d'),
+        import('./plugins/viewports/tactical-3d'),
+      ])
+        .then(([{ tactical2dProvider }, { tactical3dProvider }]) => {
+          pluginHost.registerViewport(tactical2dProvider);
+          pluginHost.registerViewport(tactical3dProvider);
+        })
+        .catch((err) => {
+          console.warn('[App] Failed lazy-loading viewport providers:', err);
+        });
+    }
 
     return () => {
       window.removeEventListener('popstate', updateRoute);

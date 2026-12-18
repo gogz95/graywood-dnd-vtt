@@ -120,7 +120,7 @@ pub async fn list_plugins_route(
 /// Scans ./app_data/plugins/*/plugin.json and returns external manifests with scriptUrl.
 pub async fn list_external_plugins_route() -> Json<Vec<ExternalPluginItem>> {
     let mut plugins = Vec::new();
-    let plugins_dir = PathBuf::from("./app_data/plugins");
+    let plugins_dir = crate::server::resolve_data_subdir("plugins");
 
     if !plugins_dir.exists() {
         let _ = fs::create_dir_all(&plugins_dir);
@@ -295,8 +295,8 @@ pub async fn sideload_plugin_route(
         ));
     }
 
-    // 2. Extract into ./app_data/plugins/{manifest.id}/
-    let plugins_root = PathBuf::from("./app_data/plugins");
+    // 2. Extract into resolved plugins root
+    let plugins_root = crate::server::resolve_data_subdir("plugins");
     fs::create_dir_all(&plugins_root).map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -437,7 +437,7 @@ pub async fn serve_plugin_static(AxumPath(path): AxumPath<String>) -> Response<B
         return (StatusCode::FORBIDDEN, "Forbidden plugin path").into_response();
     }
 
-    let plugins_root = PathBuf::from("./app_data/plugins");
+    let plugins_root = crate::server::resolve_data_subdir("plugins");
     let file_path = plugins_root.join(trimmed);
 
     if file_path.exists() && file_path.is_file() {

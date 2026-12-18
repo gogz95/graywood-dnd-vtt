@@ -11,6 +11,7 @@
   } from '../../stores/sessionStore';
   import {
     initWebSocket,
+    stopWebSocket,
     sendWsEvent,
     dispatchAuthFailure,
     dmWhispersStore,
@@ -144,32 +145,15 @@
 
   let cleanupViewportSync: (() => void) | null = null;
   let cleanupPingSync: (() => void) | null = null;
-
-  onMount(() => {
-    companionSyncUnsubscribe = initCompanionSync(handleAdoptedAuth);
-    cleanupViewportSync = initViewportSync((vp) => {
-      if (followDm) {
-        // DM viewport synchronized
-      }
-    });
-    cleanupPingSync = initCompanionPingSync(handleIncomingPing);
-
-    const onLocalPing = (e: Event) => {
-      const custom = e as CustomEvent<any>;
-      if (custom.detail) handleIncomingPing(custom.detail);
-    };
-    window.addEventListener('vtt:ping-point', onLocalPing);
-
-    return () => {
-      window.removeEventListener('vtt:ping-point', onLocalPing);
-    };
-  });
+  let pendingServerAuthPin = $state<string | null>(null);
+  let pendingAuthTimeout: ReturnType<typeof setTimeout> | null = null;
 
   onDestroy(() => {
     companionSyncUnsubscribe?.();
     cleanupViewportSync?.();
     cleanupPingSync?.();
     if (pingToastTimer) clearTimeout(pingToastTimer);
+    if (pendingAuthTimeout) clearTimeout(pendingAuthTimeout);
   });
 
   // ── Active Player Session State (NULL until authenticated — ZERO DATA LEAKAGE) ─
@@ -402,6 +386,19 @@
 
   // ── Authorization Pipeline & Lifecycle ──────────────────────────────────────
   onMount(() => {
+    cleanupViewportSync = initViewportSync(() => {
+      if (followDm) {
+        // DM viewport synchronized
+      }
+    });
+    cleanupPingSync = initCompanionPingSync(handleIncomingPing);
+
+    const onLocalPing = (e: Event) => {
+      const custom = e as CustomEvent<any>;
+      if (custom.detail) handleIncomingPing(custom.detail);
+    };
+    window.addEventListener('vtt:ping-point', onLocalPing);
+
     // 1. Check URL for Jackbox-style ?pin=XXXX or cached session in localStorage
     const urlParams = new URLSearchParams(window.location.search);
     const pinParam = urlParams.get('pin');
@@ -419,12 +416,8 @@
     } else if (cachedPin && cachedPin.length === 4) {
       enteredPin = cachedPin;
       attemptPinLogin(cachedPin);
-    }
-
-    // 1b. Cross-tab session inheritance: when this tab holds no credential of its
-    // own, adopt the session broadcast by an already-authenticated sibling tab
-    // instead of prompting the player for a PIN.
-    if (pinParam === null && !(cachedPin && cachedPin.length === 4)) {
+    } else {
+      // 1b. Cross-tab session inheritance when this tab holds no credential of its own
       companionSyncUnsubscribe = initCompanionSync(handleAdoptedAuth);
     }
 
@@ -449,7 +442,65 @@
       }
     };
 
-    // 4. Listen for explicit WebSocket Auth Rejection
+    // 4. Listen for explicit WebSocket Auth Success / Rejection
+    const handleAuthSuccess = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        character_id?: string;
+        character_name?: string;
+        session_id?: string;
+        campaign_name?: string;
+      }>).detail;
+      if (!detail || !pendingServerAuthPin) return;
+      const pin = pendingServerAuthPin;
+      pendingServerAuthPin = null;
+      if (pendingAuthTimeout) {
+        clearTimeout(pendingAuthTimeout);
+        pendingAuthTimeout = null;
+      }
+
+      if (!character) {
+        const cid = detail.character_id || detail.session_id || `player-${pin}`;
+        const cname = detail.character_name || 'Adventurer';
+        character = {
+          id: cid,
+          name: cname,
+          playerName: 'Player',
+          class: 'Adventurer',
+          level: 1,
+          hpCurrent: 20,
+          hpMax: 20,
+          tempHp: 0,
+          ac: 10,
+          speed: 30,
+          passivePerception: 10,
+          pin,
+          str: 10,
+          dex: 12,
+          con: 14,
+          int: 10,
+          wis: 10,
+          cha: 10,
+          savingThrows: ['STR', 'CON'],
+          exhaustion: 0,
+          hitDiceCurrent: 1,
+          hitDiceMax: 1,
+          isOrbSealed: false,
+        };
+        setupEquipmentAndResources(character);
+        loadCharacterInventory(character.id);
+      }
+      safeStorageSetItem('vtt_active_pin', pin);
+      saveLocalAuth({
+        roomCode: detail.campaign_name || safeStorageGetItem('vtt_campaign_name') || 'Active Campaign',
+        token: pin,
+        playerId: character.id,
+      });
+      isAuthenticated = true;
+      isConnecting = false;
+      authError = '';
+      audioEngine.triggerSfx('sfx-rest');
+    };
+
     const handleAuthFailure = (e: Event) => {
       const detail = (e as CustomEvent<{ message?: string }>).detail;
       triggerAuthFailure(detail?.message || 'Wrong PIN');
@@ -471,6 +522,7 @@
     window.addEventListener('vtt:handout-broadcast', handleBroadcast);
     window.addEventListener('vtt:handout-dismiss', handleDismiss);
     window.addEventListener('vtt:dm-whisper', handleWhisper);
+    window.addEventListener('vtt:auth-success', handleAuthSuccess);
     window.addEventListener('vtt:auth-failure', handleAuthFailure);
     window.addEventListener('vtt:black-orb-toggle', handleBlackOrbToggle);
 
@@ -538,11 +590,13 @@
       companionSyncUnsubscribe = null;
       unbindHotkeys();
       clearInterval(heartbeatTimer);
+      window.removeEventListener('vtt:ping-point', onLocalPing);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('vtt:handout-broadcast', handleBroadcast);
       window.removeEventListener('vtt:handout-dismiss', handleDismiss);
       window.removeEventListener('vtt:dm-whisper', handleWhisper);
+      window.removeEventListener('vtt:auth-success', handleAuthSuccess);
       window.removeEventListener('vtt:auth-failure', handleAuthFailure);
       window.removeEventListener('vtt:black-orb-toggle', handleBlackOrbToggle);
       window.removeEventListener('vtt:roster-updated', handleRosterUpdate);
@@ -551,9 +605,15 @@
   });
 
   function triggerAuthFailure(msg = 'Wrong PIN') {
+    pendingServerAuthPin = null;
+    if (pendingAuthTimeout) {
+      clearTimeout(pendingAuthTimeout);
+      pendingAuthTimeout = null;
+    }
     safeStorageRemoveItem('vtt_active_pin');
     // Drop adopted credentials so a rejected session cannot be inherited onward.
     clearLocalAuth();
+    stopWebSocket();
     authError = msg;
     isShaking = true;
     enteredPin = '';
@@ -645,7 +705,21 @@
       // storage parsing fallback
     }
 
-    // No match found in registered roster -> strictly reject access
+    // No local roster match: if a server WS handshake is in flight (remote LAN device),
+    // wait briefly for AUTH_SUCCESS / AUTH_FAILURE before rejecting.
+    if (typeof WebSocket !== 'undefined') {
+      pendingServerAuthPin = pin;
+      if (pendingAuthTimeout) clearTimeout(pendingAuthTimeout);
+      pendingAuthTimeout = setTimeout(() => {
+        if (pendingServerAuthPin === pin && !isAuthenticated) {
+          dispatchAuthFailure('Wrong PIN');
+          triggerAuthFailure('Wrong PIN');
+        }
+      }, 2000);
+      return;
+    }
+
+    // No match found -> strictly reject access
     dispatchAuthFailure('Wrong PIN');
     triggerAuthFailure('Wrong PIN');
   }
@@ -666,7 +740,16 @@
   }
 
   function disconnect() {
+    pendingServerAuthPin = null;
+    if (pendingAuthTimeout) {
+      clearTimeout(pendingAuthTimeout);
+      pendingAuthTimeout = null;
+    }
+    safeStorageRemoveItem('vtt_active_pin');
+    clearLocalAuth();
+    stopWebSocket();
     isAuthenticated = false;
+    isConnecting = false;
     character = null;
     enteredPin = '';
     authError = '';

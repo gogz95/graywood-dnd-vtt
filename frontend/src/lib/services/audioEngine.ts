@@ -1,16 +1,8 @@
 // src/lib/services/audioEngine.ts
 // Multi-Bus Audio Engine (Ambient Looping, Music Cross-Fading, SFX One-Shots) with LAN Sync & State Persistence
 
-async function invoke<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T | undefined> {
-  if (typeof window !== 'undefined') {
-    const win = window as any;
-    const invokeFn = win.__TAURI__?.core?.invoke || win.__TAURI_INTERNALS__?.invoke;
-    if (typeof invokeFn === 'function') {
-      return invokeFn(cmd, args);
-    }
-  }
-  return undefined;
-}
+import { sendWsEvent } from '../../stores/websocketStore';
+import { audioEngine as unifiedAudioEngine } from '../audio/AudioEngine';
 
 export type AudioBus = 'ambient' | 'music' | 'sfx';
 
@@ -57,6 +49,7 @@ export class MultiBusAudioEngine {
   };
 
   tracks: SoundTrack[] = [...DEFAULT_TRACKS];
+  private createdObjectUrls = new Set<string>();
   activeTrackIds: Record<AudioBus, string | null> = {
     ambient: null,
     music: null,
@@ -153,6 +146,7 @@ export class MultiBusAudioEngine {
    */
   async playTrack(bus: AudioBus, url: string, broadcast = true, trackId?: string) {
     this.init();
+    unifiedAudioEngine.resumeContext().catch(() => {});
     this.activeTrackIds[bus] = trackId || url;
 
     if (bus === 'ambient') {
@@ -172,14 +166,12 @@ export class MultiBusAudioEngine {
     }
 
     if (broadcast) {
-      try {
-        await invoke('broadcast_vtt_event', {
-          event: 'audio:play',
-          payload: { bus, url, trackId },
-        });
-      } catch {
-        // LAN fallback
-      }
+      sendWsEvent({
+        type: 'AUDIO_PLAY',
+        bus,
+        url,
+        track_id: trackId ?? null,
+      });
     }
   }
 
@@ -276,10 +268,10 @@ export class MultiBusAudioEngine {
     }
 
     if (broadcast) {
-      invoke('broadcast_vtt_event', {
-        event: 'audio:stop',
-        payload: { bus },
-      }).catch(() => {});
+      sendWsEvent({
+        type: 'AUDIO_STOP',
+        bus,
+      });
     }
   }
 
@@ -289,10 +281,10 @@ export class MultiBusAudioEngine {
     this.stopBus('sfx', false);
 
     if (broadcast) {
-      invoke('broadcast_vtt_event', {
-        event: 'audio:stop',
-        payload: { bus: 'all' },
-      }).catch(() => {});
+      sendWsEvent({
+        type: 'AUDIO_STOP',
+        bus: 'all',
+      });
     }
   }
 
@@ -301,6 +293,7 @@ export class MultiBusAudioEngine {
    */
   async addAudioFile(file: File, bus: AudioBus): Promise<SoundTrack> {
     const url = URL.createObjectURL(file);
+    this.createdObjectUrls.add(url);
     const newTrack: SoundTrack = {
       id: `custom-track-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name: file.name.replace(/\.[^/.]+$/, ''),
@@ -311,6 +304,14 @@ export class MultiBusAudioEngine {
     this.tracks.push(newTrack);
     this.saveSettings();
     return newTrack;
+  }
+
+  dispose() {
+    this.stopAll(false);
+    for (const url of this.createdObjectUrls) {
+      URL.revokeObjectURL(url);
+    }
+    this.createdObjectUrls.clear();
   }
 
   getTracks(bus?: AudioBus): SoundTrack[] {

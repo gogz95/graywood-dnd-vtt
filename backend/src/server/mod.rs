@@ -17,6 +17,33 @@ use tower_http::cors::{Any, CorsLayer};
 pub const DEFAULT_SERVER_ADDR: &str = "0.0.0.0:4242";
 pub const LAN_ASSET_SERVER_ADDR: &str = "0.0.0.0:8080";
 
+/// Resolves a writable data subdirectory (`assets`, `plugins`, `backups`, `campaigns`)
+/// inside `GRAYWOOD_DATA_DIR` (or `GRAYWOOD_CAMPAIGN_DIR` parent) when configured,
+/// falling back to local `./app_data/<sub>` or `./<sub>` paths.
+pub fn resolve_data_subdir(sub: &str) -> std::path::PathBuf {
+    if let Ok(data_dir) = std::env::var("GRAYWOOD_DATA_DIR") {
+        let trimmed = data_dir.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed).join(sub);
+        }
+    }
+    if let Ok(camp_dir) = std::env::var("GRAYWOOD_CAMPAIGN_DIR") {
+        let trimmed = camp_dir.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::Path::new(trimmed);
+            if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+                return parent.join(sub);
+            }
+            return p.join(sub);
+        }
+    }
+    if matches!(sub, "assets" | "plugins") {
+        std::path::PathBuf::from("./app_data").join(sub)
+    } else {
+        std::path::PathBuf::from(".").join(sub)
+    }
+}
+
 /// Constructs the complete Axum Router with all endpoints, CORS, and WebSocket hub.
 pub fn create_router(state: AppState) -> Router {
     let cors = CorsLayer::new()
@@ -84,6 +111,10 @@ pub fn create_router(state: AppState) -> Router {
         .route(
             "/api/map/save_vector",
             post(routes::campaign_dir::save_map_vector_geometry_endpoint),
+        )
+        .route(
+            "/api/maps/:map_id/props",
+            get(routes::campaign_dir::get_map_props).post(routes::campaign_dir::save_map_props),
         )
         .route(
             "/api/system/network-info",
@@ -393,7 +424,7 @@ async fn upload_asset_handler(
     let hash_hex = hex::encode(hasher.finalize());
     let filename = format!("{}.{}", &hash_hex[..16], verified_ext);
 
-    let app_data_dir = std::path::PathBuf::from("./app_data/assets").join(&category);
+    let app_data_dir = resolve_data_subdir("assets").join(&category);
     tokio::fs::create_dir_all(&app_data_dir)
         .await
         .map_err(|e| {

@@ -16,6 +16,15 @@ export class HardwareBridge {
   isPhysicalMiniMode = $state<boolean>(false);
   connectedDice = $state<SmartDieDevice[]>([]);
   activeModifierBonus = $state<number>(0);
+  private deviceHandles = new Map<
+    string,
+    {
+      device: any;
+      characteristic: any;
+      onNotify: (event: any) => void;
+      onDisconnect: () => void;
+    }
+  >();
 
   /**
    * Toggles Under-Glow Halo mode for TV glass play.
@@ -71,7 +80,7 @@ export class HardwareBridge {
       if (notifyChar) {
         await notifyChar.startNotifications();
 
-        notifyChar.addEventListener('characteristicvaluechanged', (event: any) => {
+        const onNotify = (event: any) => {
           const value = event.target.value as DataView;
           let faceValue = 0;
 
@@ -91,16 +100,17 @@ export class HardwareBridge {
             const formula = `1d20[Physical: ${faceValue}] + ${this.activeModifierBonus}`;
             context.rollDice(formula, 'Smart Die Roll');
 
-            context.emit(
-              'DICE_ROLL_3D',
-              {
-                formula,
-                dice: [{ type: 'd20', value: faceValue }],
-                total: faceValue + this.activeModifierBonus,
-                label: `${device.name || 'Smart Die'}: ${faceValue}`
-              },
-              true
-            );
+            const rollDetail = {
+              formula,
+              dice: [{ type: 'd20', value: faceValue }],
+              total: faceValue + this.activeModifierBonus,
+              label: `${device.name || 'Smart Die'}: ${faceValue}`,
+            };
+
+            context.emit('DICE_ROLL_3D', rollDetail, true);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('vtt:dice-roll-3d', { detail: rollDetail }));
+            }
 
             context.emit('NOTIFICATION', {
               type: 'info',
@@ -108,6 +118,19 @@ export class HardwareBridge {
               message: `${device.name || 'Die'}: Rolled ${faceValue} (${formula})`
             });
           }
+        };
+
+        const onDisconnect = () => {
+          this.cleanupDieHandle(device.id);
+        };
+
+        notifyChar.addEventListener('characteristicvaluechanged', onNotify);
+        device.addEventListener?.('gattserverdisconnected', onDisconnect, { once: true });
+        this.deviceHandles.set(device.id, {
+          device,
+          characteristic: notifyChar,
+          onNotify,
+          onDisconnect,
         });
 
         const newDie: SmartDieDevice = {
@@ -136,6 +159,39 @@ export class HardwareBridge {
         title: 'Bluetooth Connection Failed',
         message: err instanceof Error ? err.message : 'Failed to connect smart die.'
       });
+    }
+  }
+
+  private cleanupDieHandle(id: string): void {
+    const handle = this.deviceHandles.get(id);
+    if (handle) {
+      try {
+        handle.characteristic?.removeEventListener?.('characteristicvaluechanged', handle.onNotify);
+        handle.characteristic?.stopNotifications?.().catch?.(() => {});
+        handle.device?.removeEventListener?.('gattserverdisconnected', handle.onDisconnect);
+      } catch {
+        // Ignore cleanup errors during disconnect
+      }
+      this.deviceHandles.delete(id);
+    }
+    this.connectedDice = this.connectedDice.filter((d) => d.id !== id);
+  }
+
+  disconnectDie(id: string): void {
+    const handle = this.deviceHandles.get(id);
+    if (handle?.device?.gatt?.connected) {
+      try {
+        handle.device.gatt.disconnect();
+      } catch {
+        // Ignore GATT disconnect errors
+      }
+    }
+    this.cleanupDieHandle(id);
+  }
+
+  disconnectAll(): void {
+    for (const id of Array.from(this.deviceHandles.keys())) {
+      this.disconnectDie(id);
     }
   }
 }

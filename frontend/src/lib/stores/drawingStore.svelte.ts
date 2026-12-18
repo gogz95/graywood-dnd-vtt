@@ -18,8 +18,14 @@ class DrawingStore {
   isToolbarExpanded = $state<boolean>(true);
   currentMapKey = $state<string>('');
 
-  sharedDrawings = $derived(this.drawings.filter((d) => d.layer === 'shared'));
-  dmDrawings = $derived(this.drawings.filter((d) => d.layer === 'dm'));
+  sharedDrawings = $derived(
+    this.drawings.filter(
+      (d) => d.layer === 'shared' || d.layer === 'players' || (d.layer === 'shared-on-reveal' && d.revealed === true)
+    )
+  );
+  dmDrawings = $derived(
+    this.drawings.filter((d) => d.layer === 'dm' || (d.layer === 'shared-on-reveal' && !d.revealed))
+  );
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -90,6 +96,10 @@ class DrawingStore {
         drawing_id: id,
       });
     }
+  }
+
+  revealDrawing(id: string, emitWs = true) {
+    this.updateDrawing(id, { revealed: true }, emitWs);
   }
 
   clearDrawings(layer: DrawingLayerType | 'all' = 'all', emitWs = true) {

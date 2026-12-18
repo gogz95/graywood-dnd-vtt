@@ -19,6 +19,11 @@ export interface SfxEntry {
   procedural: boolean;
 }
 
+export interface SoundboardPreset {
+  name: string;
+  pads: SfxEntry[];
+}
+
 export class AudioEngine {
   private ctx: AudioContext | null = null;
 
@@ -34,13 +39,21 @@ export class AudioEngine {
   private combatMusicVol = 0.75;
   private sfxVol = 0.8;
 
-  // Currently playing ambience source
+  // Currently playing ambience & combat music sources
   private activeAmbienceSource: AudioBufferSourceNode | null = null;
   private activeAmbienceGainNode: GainNode | null = null;
   private activeAmbienceTrackId: string | null = null;
+  private activeCombatSource: AudioBufferSourceNode | null = null;
+  private activeCombatGainNode: GainNode | null = null;
+  private activeCombatTrackId: string | null = null;
 
-  // Buffer cache for loaded tracks and in-memory blobs
+  // Buffer cache & tracked resources for teardown
   private bufferCache = new Map<string, AudioBuffer>();
+  private fadeTimers = new Set<ReturnType<typeof setTimeout>>();
+  private objectUrls = new Set<string>();
+  private duckTimer: ReturnType<typeof setTimeout> | null = null;
+  private trackEventListener: ((event: Event) => void) | null = null;
+  private gestureUnlockBound: (() => void) | null = null;
 
   // Registered tracks and sfx buttons
   private tracks: TrackEntry[] = [];
@@ -49,6 +62,74 @@ export class AudioEngine {
   // Output configuration
   private selectedDeviceId = 'default';
   private bufferSize = 256;
+
+  constructor() {
+    if (typeof window !== 'undefined') {
+      this.ensureGestureUnlock();
+      this.attachTrackRegistrationListener();
+    }
+  }
+
+  private scheduleTimeout(fn: () => void, delayMs: number): ReturnType<typeof setTimeout> {
+    const timer = setTimeout(() => {
+      this.fadeTimers.delete(timer);
+      fn();
+    }, delayMs);
+    this.fadeTimers.add(timer);
+    return timer;
+  }
+
+  private ensureGestureUnlock(): void {
+    if (typeof window === 'undefined' || this.gestureUnlockBound) return;
+    const unlock = () => {
+      this.resumeContext().catch(() => {});
+      window.removeEventListener('pointerdown', unlock);
+      window.removeEventListener('keydown', unlock);
+      this.gestureUnlockBound = null;
+    };
+    this.gestureUnlockBound = unlock;
+    window.addEventListener('pointerdown', unlock, { once: true, passive: true });
+    window.addEventListener('keydown', unlock, { once: true, passive: true });
+  }
+
+  private attachTrackRegistrationListener(): void {
+    if (typeof window === 'undefined' || this.trackEventListener) return;
+    this.trackEventListener = (event: Event) => {
+      const detail = (event as CustomEvent<{ id?: string; name?: string; bus?: string; url?: string }>).detail;
+      if (!detail?.url) return;
+      const cleanName = (detail.name || detail.id || 'Audio Track').replace(/\.[^/.]+$/, '');
+      const trackId = detail.id || `track-${cleanName.toLowerCase().replace(/\s+/g, '-')}`;
+      if (detail.bus === 'sfx') {
+        this.addSfxButton({
+          id: `sfx-${trackId}`,
+          label: cleanName,
+          hotkey: null,
+          url: detail.url,
+          procedural: false,
+        });
+      } else {
+        this.addTrack({
+          id: trackId,
+          label: cleanName,
+          url: detail.url,
+          loop: true,
+          isAmbience: detail.bus !== 'music',
+        });
+      }
+    };
+    window.addEventListener('vtt:audio-track-registered', this.trackEventListener);
+  }
+
+  getSharedContext(): AudioContext | null {
+    if (typeof window === 'undefined') return this.ctx;
+    if (!this.ctx) {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      this.ctx = new AC();
+      this.setupBusses();
+    }
+    return this.ctx;
+  }
 
   // -----------------------------------------------------------------------
   // Lifecycle & Autoplay Resume Hook
@@ -60,18 +141,14 @@ export class AudioEngine {
    */
   async resumeContext(): Promise<AudioContext> {
     if (typeof window === 'undefined') return (this.ctx || {}) as AudioContext;
-    if (!this.ctx) {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AC) return {} as AudioContext;
-      this.ctx = new AC();
-      this.setupBusses();
+    const ctx = this.getSharedContext();
+    if (!ctx) return {} as AudioContext;
+
+    if (ctx.state === 'suspended') {
+      await ctx.resume();
     }
 
-    if (this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-
-    return this.ctx;
+    return ctx;
   }
 
   private setupBusses(): void {
@@ -174,6 +251,7 @@ export class AudioEngine {
   async loadAudioFile(file: File, isAmbience: boolean, label?: string): Promise<TrackEntry | SfxEntry> {
     const ctx = await this.resumeContext();
     const objectUrl = URL.createObjectURL(file);
+    this.objectUrls.add(objectUrl);
     const cleanName = label || file.name.replace(/\.[^/.]+$/, '');
 
     try {
@@ -244,25 +322,31 @@ export class AudioEngine {
 
     const FADE_DURATION = 1.5; // seconds
     const now = ctx.currentTime;
+    const isAmbience = track.isAmbience !== false;
+    const targetBus = (isAmbience ? this.ambienceGain : this.combatMusicGain) ?? this.masterGain;
 
-    // Crossfade: smoothly fade out previous track
-    if (this.activeAmbienceGainNode && this.activeAmbienceSource) {
-      const dyingGain = this.activeAmbienceGainNode;
-      const dyingSource = this.activeAmbienceSource;
-      dyingGain.gain.setValueAtTime(dyingGain.gain.value, now);
-      dyingGain.gain.linearRampToValueAtTime(0, now + FADE_DURATION);
+    // Crossfade: smoothly fade out previous track on the same bus
+    const prevGain = isAmbience ? this.activeAmbienceGainNode : this.activeCombatGainNode;
+    const prevSource = isAmbience ? this.activeAmbienceSource : this.activeCombatSource;
+    if (prevGain && prevSource) {
+      prevGain.gain.setValueAtTime(prevGain.gain.value, now);
+      prevGain.gain.linearRampToValueAtTime(0, now + FADE_DURATION);
 
-      setTimeout(() => {
+      this.scheduleTimeout(() => {
         try {
-          dyingSource.stop();
-          dyingSource.disconnect();
+          prevSource.stop();
+          prevSource.disconnect();
         } catch {
           // Track might have already ended
         }
       }, (FADE_DURATION + 0.1) * 1000);
     }
 
-    this.activeAmbienceTrackId = trackId;
+    if (isAmbience) {
+      this.activeAmbienceTrackId = trackId;
+    } else {
+      this.activeCombatTrackId = trackId;
+    }
 
     try {
       const buffer = await this.loadBuffer(track.url);
@@ -275,22 +359,37 @@ export class AudioEngine {
       gainNode.gain.linearRampToValueAtTime(1, now + FADE_DURATION);
 
       source.connect(gainNode);
-      gainNode.connect(this.ambienceGain!);
+      if (targetBus) {
+        gainNode.connect(targetBus);
+      }
       source.start(0);
 
-      this.activeAmbienceSource = source;
-      this.activeAmbienceGainNode = gainNode;
+      if (isAmbience) {
+        this.activeAmbienceSource = source;
+        this.activeAmbienceGainNode = gainNode;
+      } else {
+        this.activeCombatSource = source;
+        this.activeCombatGainNode = gainNode;
+      }
 
       source.onended = () => {
-        if (this.activeAmbienceTrackId === trackId) {
+        if (isAmbience && this.activeAmbienceTrackId === trackId) {
           this.activeAmbienceTrackId = null;
           this.activeAmbienceSource = null;
           this.activeAmbienceGainNode = null;
+        } else if (!isAmbience && this.activeCombatTrackId === trackId) {
+          this.activeCombatTrackId = null;
+          this.activeCombatSource = null;
+          this.activeCombatGainNode = null;
         }
       };
     } catch (err) {
-      console.error(`Failed to play ambience track [${trackId}]:`, err);
-      this.activeAmbienceTrackId = null;
+      console.error(`Failed to play track [${trackId}]:`, err);
+      if (isAmbience) {
+        this.activeAmbienceTrackId = null;
+      } else {
+        this.activeCombatTrackId = null;
+      }
     }
   }
 
@@ -303,7 +402,7 @@ export class AudioEngine {
         fade.gain.linearRampToValueAtTime(0, now + 0.5);
       }
       const s = this.activeAmbienceSource;
-      setTimeout(() => {
+      this.scheduleTimeout(() => {
         try {
           s.stop();
           s.disconnect();
@@ -315,6 +414,50 @@ export class AudioEngine {
     this.activeAmbienceSource = null;
     this.activeAmbienceGainNode = null;
     this.activeAmbienceTrackId = null;
+  }
+
+  duckAmbience(durationMs = 450, floorRatio = 0.63): void {
+    if (!this.ambienceGain || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const duckedVol = Math.max(0.01, this.ambienceVol * floorRatio);
+    this.ambienceGain.gain.setValueAtTime(Math.max(0.01, this.ambienceGain.gain.value || this.ambienceVol), now);
+    this.ambienceGain.gain.exponentialRampToValueAtTime(duckedVol, now + 0.05);
+    if (this.duckTimer) clearTimeout(this.duckTimer);
+    this.duckTimer = setTimeout(() => {
+      if (this.ambienceGain && this.ctx) {
+        const t = this.ctx.currentTime;
+        this.ambienceGain.gain.setValueAtTime(Math.max(0.01, this.ambienceGain.gain.value), t);
+        this.ambienceGain.gain.exponentialRampToValueAtTime(Math.max(0.01, this.ambienceVol), t + 0.5);
+      }
+      this.duckTimer = null;
+    }, durationMs);
+  }
+
+  exportSoundboardPreset(name = 'Custom Soundboard'): SoundboardPreset {
+    return {
+      name,
+      pads: this.sfxButtons.map((pad) => ({ ...pad })),
+    };
+  }
+
+  importSoundboardPreset(presetOrJson: string | SoundboardPreset): number {
+    const parsed: SoundboardPreset =
+      typeof presetOrJson === 'string' ? JSON.parse(presetOrJson) : presetOrJson;
+    if (!parsed || !Array.isArray(parsed.pads)) return 0;
+    let imported = 0;
+    for (const pad of parsed.pads) {
+      if (pad && typeof pad.id === 'string' && typeof pad.label === 'string') {
+        this.addSfxButton({
+          id: pad.id,
+          label: pad.label,
+          hotkey: typeof pad.hotkey === 'number' ? pad.hotkey : null,
+          url: typeof pad.url === 'string' ? pad.url : null,
+          procedural: Boolean(pad.procedural || !pad.url),
+        });
+        imported++;
+      }
+    }
+    return imported;
   }
 
   // -----------------------------------------------------------------------
@@ -765,6 +908,51 @@ export class AudioEngine {
       this.activeAmbienceGainNode = null;
       this.activeAmbienceTrackId = null;
     }
+    if (this.activeCombatSource) {
+      try {
+        this.activeCombatSource.stop();
+        this.activeCombatSource.disconnect();
+      } catch {}
+      this.activeCombatSource = null;
+      this.activeCombatGainNode = null;
+      this.activeCombatTrackId = null;
+    }
+  }
+
+  dispose(): void {
+    this.stopAll();
+    for (const timer of this.fadeTimers) {
+      clearTimeout(timer);
+    }
+    this.fadeTimers.clear();
+    if (this.duckTimer) {
+      clearTimeout(this.duckTimer);
+      this.duckTimer = null;
+    }
+    if (typeof window !== 'undefined') {
+      if (this.trackEventListener) {
+        window.removeEventListener('vtt:audio-track-registered', this.trackEventListener);
+        this.trackEventListener = null;
+      }
+      if (this.gestureUnlockBound) {
+        window.removeEventListener('pointerdown', this.gestureUnlockBound);
+        window.removeEventListener('keydown', this.gestureUnlockBound);
+        this.gestureUnlockBound = null;
+      }
+    }
+    for (const url of this.objectUrls) {
+      URL.revokeObjectURL(url);
+    }
+    this.objectUrls.clear();
+    this.bufferCache.clear();
+    if (this.ctx && typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
+      this.ctx.close().catch(() => {});
+    }
+    this.ctx = null;
+    this.masterGain = null;
+    this.ambienceGain = null;
+    this.combatMusicGain = null;
+    this.sfxGain = null;
   }
 }
 

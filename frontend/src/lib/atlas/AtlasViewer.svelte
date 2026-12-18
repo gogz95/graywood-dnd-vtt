@@ -15,10 +15,12 @@
   // ── Props ───────────────────────────────────────────────────────────────────
   let {
     rootNodeId = null,
+    isDmView = true,
     onOpenBattlemap,
     onOpenJournal,
   }: {
     rootNodeId?: string | null;
+    isDmView?: boolean;
     onOpenBattlemap?: (sceneId: string) => void;
     onOpenJournal?: (entryId: string) => void;
   } = $props();
@@ -44,6 +46,8 @@
     targetType: AtlasPinTargetType;
     targetId: string;
     iconEmoji: string;
+    visibility: 'dm' | 'players' | 'shared-on-reveal';
+    minZoom: number;
   } | null>(null);
   let pendingPinCoords = $state<{ x: number; y: number } | null>(null);
 
@@ -128,7 +132,7 @@
     const nx = (e.clientX - rect.left) / rect.width;
     const ny = (e.clientY - rect.top) / rect.height;
     pendingPinCoords = { x: Math.max(0, Math.min(1, nx)), y: Math.max(0, Math.min(1, ny)) };
-    newPinForm = { label: '', targetType: 'atlas_map', targetId: '', iconEmoji: '📍' };
+    newPinForm = { label: '', targetType: 'atlas_map', targetId: '', iconEmoji: '📍', visibility: 'players', minZoom: 0 };
   }
 
   async function saveNewPin() {
@@ -142,6 +146,9 @@
       targetType: newPinForm.targetType,
       targetId: newPinForm.targetId,
       iconEmoji: newPinForm.iconEmoji || '📍',
+      visibility: newPinForm.visibility,
+      revealed: newPinForm.visibility === 'players',
+      minZoom: newPinForm.minZoom > 0 ? newPinForm.minZoom : undefined,
       createdAt: Date.now(),
     };
     await upsertAtlasPin(pin);
@@ -486,8 +493,13 @@
             </div>
           {/if}
 
-          <!-- Normalized pins -->
-          {#each pins as pin}
+          <!-- Normalized pins (visibility + zoom LOD culled) -->
+          {#each pins.filter((pin) => {
+            const vis = pin.visibility ?? 'players';
+            const visibleByRole = isDmView || vis === 'players' || (vis === 'shared-on-reveal' && Boolean(pin.revealed));
+            const visibleAtZoom = zoom >= (pin.minZoom ?? 0);
+            return visibleByRole && visibleAtZoom;
+          }) as pin}
             <div
               class="absolute -translate-x-1/2 -translate-y-full z-20 group flex flex-col items-center cursor-pointer"
               style="left: {pin.x * 100}%; top: {pin.y * 100}%;"
@@ -568,6 +580,20 @@
       <div>
         <label class="text-[10px] text-slate-400 block mb-1" for="pin-target">Target ID</label>
         <input id="pin-target" type="text" bind:value={newPinForm.targetId} class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-200 outline-none font-mono text-[10px] focus:border-indigo-500" placeholder="paste id here" />
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="text-[10px] text-slate-400 block mb-1" for="pin-visibility">Visibility</label>
+          <select id="pin-visibility" bind:value={newPinForm.visibility} class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-200 outline-none">
+            <option value="players">Players</option>
+            <option value="shared-on-reveal">Shared on Reveal</option>
+            <option value="dm">DM Only</option>
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-400 block mb-1" for="pin-min-zoom">Min Zoom</label>
+          <input id="pin-min-zoom" type="number" min="0" max="5" step="0.25" bind:value={newPinForm.minZoom} class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1.5 text-slate-200 outline-none font-mono text-[10px]" />
+        </div>
       </div>
       <div class="flex gap-2 pt-1">
         <button type="button" onclick={saveNewPin} class="flex-1 py-1.5 bg-indigo-600 hover:bg-indigo-500 text-white font-bold rounded-lg transition-colors">Save Pin</button>

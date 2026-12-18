@@ -3,7 +3,7 @@
   // Panel 1: Rules Archivist (strict SRD referee, low temp, rules RAG, offline fallback)
   // Panel 2: Live DM Co-Pilot (creative improv assistant, higher temp, narrative RAG, prompt chips)
 
-  import { onMount } from 'svelte';
+  import { onMount, onDestroy } from 'svelte';
   import KnowledgeBaseModal from './KnowledgeBaseModal.svelte';
   import {
     DEFAULT_LLM_ENDPOINT,
@@ -60,6 +60,7 @@
   let archivistInput       = $state('');
   let archivistGenerating  = $state(false);
   let archivistAbort: AbortController | null = null;
+  let archivistScrollTimer: ReturnType<typeof setTimeout> | null = null;
   let archivistBottom      = $state<HTMLElement | null>(null);
   let archivistShowKb      = $state(false);
   let archivistShowConfig  = $state(false);
@@ -96,7 +97,8 @@
 
   $effect(() => {
     if (archivistMessages.length) {
-      setTimeout(() => archivistBottom?.scrollIntoView({ behavior: 'smooth' }), 50);
+      if (archivistScrollTimer) clearTimeout(archivistScrollTimer);
+      archivistScrollTimer = setTimeout(() => archivistBottom?.scrollIntoView({ behavior: 'smooth' }), 50);
     }
   });
 
@@ -106,6 +108,7 @@
   let copilotInput       = $state('');
   let copilotGenerating  = $state(false);
   let copilotAbort: AbortController | null = null;
+  let copilotScrollTimer: ReturnType<typeof setTimeout> | null = null;
   let copilotBottom      = $state<HTMLElement | null>(null);
   let copilotShowKb      = $state(false);
   let copilotShowConfig  = $state(false);
@@ -142,7 +145,23 @@
 
   $effect(() => {
     if (copilotMessages.length) {
-      setTimeout(() => copilotBottom?.scrollIntoView({ behavior: 'smooth' }), 50);
+      if (copilotScrollTimer) clearTimeout(copilotScrollTimer);
+      copilotScrollTimer = setTimeout(() => copilotBottom?.scrollIntoView({ behavior: 'smooth' }), 50);
+    }
+  });
+
+  onDestroy(() => {
+    archivistAbort?.abort();
+    archivistAbort = null;
+    copilotAbort?.abort();
+    copilotAbort = null;
+    if (archivistScrollTimer) {
+      clearTimeout(archivistScrollTimer);
+      archivistScrollTimer = null;
+    }
+    if (copilotScrollTimer) {
+      clearTimeout(copilotScrollTimer);
+      copilotScrollTimer = null;
     }
   });
 

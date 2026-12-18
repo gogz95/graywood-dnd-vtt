@@ -40,9 +40,7 @@ class SpatialAudioEngine {
   private wallSegments: LineSegment[] = [];
 
   constructor() {
-    if (typeof window !== 'undefined') {
-      this.startDistanceUpdateLoop();
-    }
+    // Distance RAF loop starts lazily when at least one spatial emitter plays.
   }
 
   // ── Procedural Impulse Response Synthesizer ────────────────────────────────
@@ -248,6 +246,7 @@ class SpatialAudioEngine {
       isPlaying: true,
     };
     this.instances.set(id, inst);
+    this.startDistanceUpdateLoop();
 
     // Procedural synthesis or media URL
     if (emitter.isProcedural || emitter.fileUrl.startsWith('synth:')) {
@@ -348,12 +347,27 @@ class SpatialAudioEngine {
 
     inst.isPlaying = false;
     this.instances.delete(id);
+    if (this.instances.size === 0) {
+      this.stopDistanceUpdateLoop();
+    }
   }
 
   stopAll() {
     for (const id of Array.from(this.instances.keys())) {
       this.stopEmitter(id);
     }
+    this.stopDistanceUpdateLoop();
+  }
+
+  dispose() {
+    this.stopAll();
+    try {
+      this.convolverNode?.disconnect();
+      this.reverbWetGain?.disconnect();
+    } catch {}
+    this.convolverNode = null;
+    this.reverbWetGain = null;
+    this.ctx = null;
   }
 
   // ── Distance Attenuation & Stereo Panning Calculations ─────────────────────
@@ -464,13 +478,25 @@ class SpatialAudioEngine {
   }
 
   private startDistanceUpdateLoop() {
+    if (typeof window === 'undefined' || this.updateFrameId !== null) return;
     const check = () => {
-      if (this.instances.size > 0 && this.listenerPos) {
+      if (this.instances.size === 0) {
+        this.updateFrameId = null;
+        return;
+      }
+      if (this.listenerPos) {
         this.updateAllNodeGains();
       }
       this.updateFrameId = requestAnimationFrame(check);
     };
     this.updateFrameId = requestAnimationFrame(check);
+  }
+
+  private stopDistanceUpdateLoop() {
+    if (this.updateFrameId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(this.updateFrameId);
+      this.updateFrameId = null;
+    }
   }
 
   private persistToStorage(mapKey: string) {

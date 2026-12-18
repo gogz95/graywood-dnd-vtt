@@ -15,6 +15,8 @@ import type {
   IngestQueueItem,
   IngestScanResult,
   IngestScanEntry,
+  StagedPackManifest,
+  StagedEntityLine,
 } from './ingestTypes';
 
 export interface IngestPdfProgressPayload {
@@ -37,6 +39,8 @@ class IngestPipelineStore {
   errorMessage = $state<string | null>(null);
   lastScanRoot = $state<string | null>(null);
   pdfProgress = $state<IngestPdfProgressPayload | null>(null);
+  private activeAbortController: AbortController | null = null;
+  private itemTimeoutMs = 120_000;
 
   constructor() {
     if (isTauriEnvironment()) {
@@ -79,7 +83,8 @@ class IngestPipelineStore {
   totalCount = $derived(this.queue.length);
   queuedCount = $derived(this.queue.filter((i) => i.status === 'queued').length);
   processingCount = $derived(this.queue.filter((i) => i.status === 'processing').length);
-  doneCount = $derived(this.queue.filter((i) => i.status === 'done').length);
+  doneCount = $derived(this.queue.filter((i) => i.status === 'done' || i.status === 'needs_ocr').length);
+  needsOcrCount = $derived(this.queue.filter((i) => i.status === 'needs_ocr').length);
   errorCount = $derived(this.queue.filter((i) => i.status === 'error').length);
 
   filteredQueue = $derived(
@@ -286,53 +291,100 @@ class IngestPipelineStore {
     if (this.isProcessing) return;
     this.isProcessing = true;
     this.errorMessage = null;
+    const controller = new AbortController();
+    this.activeAbortController = controller;
 
     const processOneItem = async (item: IngestQueueItem) => {
+      if (controller.signal.aborted) {
+        item.status = 'cancelled';
+        item.progress = 100;
+        item.message = 'Cancelled';
+        return;
+      }
       item.status = 'processing';
       item.progress = 10;
       item.error = undefined;
       item.message = 'Initializing subsystem routing...';
 
+      let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+      const itemTimeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error(`Ingestion timed out after ${Math.round(this.itemTimeoutMs / 1000)}s for "${item.name}"`));
+        }, this.itemTimeoutMs);
+        controller.signal.addEventListener(
+          'abort',
+          () => reject(new DOMException(`Cancelled ingestion for "${item.name}"`, 'AbortError')),
+          { once: true }
+        );
+      });
+
       try {
-        if (item.category === 'source' && item.file) {
-          if (item.file.size === 0) {
-            throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
-          }
-          try {
-            const pre = await preClassifyWithWorker(item.file as File, item.name, (percent, msg) => {
-              item.progress = Math.max(5, Math.round(percent * 0.3));
+        await Promise.race([
+          (async () => {
+            if (item.category === 'source' && item.file) {
+              if (item.file.size === 0) {
+                throw new Error(`Source file "${item.name}" is empty (0 B) or unreadable.`);
+              }
+              try {
+                const pre = await preClassifyWithWorker(
+                  item.file as File,
+                  item.name,
+                  (percent, msg) => {
+                    item.progress = Math.max(5, Math.round(percent * 0.3));
+                    item.message = msg;
+                  },
+                  30000,
+                  controller.signal
+                );
+                item.message = `Worker pre-classified as ${pre.detectedFormat} (${pre.chunksCount} chunks)`;
+              } catch (workerErr: any) {
+                if (workerErr?.name === 'AbortError' || controller.signal.aborted) {
+                  throw workerErr;
+                }
+                if (item.file.size === 0) {
+                  throw new Error(workerErr?.message || `Source file "${item.name}" is empty (0 B) or unreadable.`);
+                }
+                console.warn('[IngestPipeline] Pre-classify worker unavailable, falling back to main thread:', workerErr);
+              }
+            }
+
+            const result = await routeAsset(item, (percent, msg) => {
+              item.progress = percent;
               item.message = msg;
             });
-            item.message = `Worker pre-classified as ${pre.detectedFormat} (${pre.chunksCount} chunks)`;
-          } catch (workerErr: any) {
-            if (item.file.size === 0) {
-              throw new Error(workerErr?.message || `Source file "${item.name}" is empty (0 B) or unreadable.`);
+
+            if (controller.signal.aborted) {
+              throw new DOMException(`Cancelled ingestion for "${item.name}"`, 'AbortError');
             }
-            console.warn('[IngestPipeline] Pre-classify worker unavailable, falling back to main thread:', workerErr);
-          }
-        }
 
-        const result = await routeAsset(item, (percent, msg) => {
-          item.progress = percent;
-          item.message = msg;
-        });
-
-        item.status = 'done';
-        item.progress = 100;
-        item.message = result.summary;
-        item.resultSummary = result.summary;
+            item.status = result.status === 'needs_ocr' ? 'needs_ocr' : 'done';
+            item.progress = 100;
+            item.message = result.summary;
+            item.resultSummary = result.summary;
+          })(),
+          itemTimeoutPromise,
+        ]);
       } catch (err: any) {
-        const errorMessage = err?.message || 'Ingestion routing failed';
-        console.error(`[IngestPipeline] Job failed for ${item.name}:`, err);
-        item.status = 'error';
-        item.progress = 100;
-        item.error = errorMessage;
-        item.message = `Failed: ${errorMessage}`;
+        if (err?.name === 'AbortError' || controller.signal.aborted) {
+          item.status = 'cancelled';
+          item.progress = 100;
+          item.message = 'Cancelled';
+        } else {
+          const errorMessage = err?.message || 'Ingestion routing failed';
+          console.error(`[IngestPipeline] Job failed for ${item.name}:`, err);
+          item.status = 'error';
+          item.progress = 100;
+          item.error = errorMessage;
+          item.message = `Failed: ${errorMessage}`;
+        }
+      } finally {
+        if (timeoutHandle !== undefined) clearTimeout(timeoutHandle);
       }
     };
 
     try {
       while (true) {
+        if (controller.signal.aborted) break;
         const queuedItems = this.queue.filter((item) => item.status === 'queued');
         if (queuedItems.length === 0) break;
 
@@ -357,6 +409,7 @@ class IngestPipelineStore {
         await new Promise((r) => setTimeout(r, 0));
       }
     } finally {
+      this.activeAbortController = null;
       this.isProcessing = false;
       try {
         const { syncHydratedToDexie } = await import('../ingestService');
@@ -369,11 +422,26 @@ class IngestPipelineStore {
   }
 
   /**
-   * Re-queues failed items for another ingestion pass without losing queued/completed items.
+   * Cancels the currently running ingestion batch cleanly via AbortController.
+   */
+  cancelIngestion(): void {
+    if (!this.activeAbortController) return;
+    this.activeAbortController.abort();
+    for (const item of this.queue) {
+      if (item.status === 'queued') {
+        item.status = 'cancelled';
+        item.message = 'Cancelled';
+      }
+    }
+    this.queue = [...this.queue];
+  }
+
+  /**
+   * Re-queues failed or cancelled items for another ingestion pass without losing completed items.
    */
   retryFailed(): void {
     for (const item of this.queue) {
-      if (item.status === 'error') {
+      if (item.status === 'error' || item.status === 'cancelled') {
         item.status = 'queued';
         item.progress = 0;
         item.error = undefined;
@@ -384,11 +452,11 @@ class IngestPipelineStore {
   }
 
   /**
-   * Removes finished items from the queue.
+   * Removes finished items from the queue while preserving retryable failures and needs_ocr items.
    */
   clearCompleted(): void {
     this.queue = this.queue.filter(
-      (item) => item.status !== 'done' && item.status !== 'error'
+      (item) => item.status !== 'done'
     );
   }
 
@@ -396,8 +464,75 @@ class IngestPipelineStore {
    * Clears the entire queue and tears down the background pre-classify worker.
    */
   clearAll(): void {
+    this.cancelIngestion();
     this.queue = [];
     terminatePreClassifyWorker();
+  }
+
+  /**
+   * Builds a staged `pack.manifest.json` and `entities.jsonl` bundle from imported Dexie records.
+   */
+  async exportStagedPack(): Promise<{ manifest: StagedPackManifest; entitiesJsonl: string }> {
+    const [monsters, spells, items, journals] = await Promise.all([
+      compendiumDb.monsters.where('origin').equals('USER_IMPORT').toArray(),
+      compendiumDb.spells.where('origin').equals('USER_IMPORT').toArray(),
+      compendiumDb.items.where('origin').equals('USER_IMPORT').toArray(),
+      compendiumDb.journal.toArray(),
+    ]);
+
+    const lines: StagedEntityLine[] = [
+      ...monsters.map((m) => ({
+        entityType: 'monster' as const,
+        id: m.id,
+        name: m.name,
+        sourceBook: m.sourceBook,
+        packageId: m.packageId,
+        data: m as unknown as Record<string, unknown>,
+      })),
+      ...spells.map((s) => ({
+        entityType: 'spell' as const,
+        id: s.id,
+        name: s.name,
+        sourceBook: s.sourceBook,
+        packageId: s.packageId,
+        data: s as unknown as Record<string, unknown>,
+      })),
+      ...items.map((i) => ({
+        entityType: 'item' as const,
+        id: i.id,
+        name: i.name,
+        sourceBook: i.sourceBook,
+        packageId: i.packageId,
+        data: i as unknown as Record<string, unknown>,
+      })),
+      ...journals.map((j) => ({
+        entityType: 'journal' as const,
+        id: j.id,
+        name: j.title,
+        sourceBook: j.sourceBook,
+        packageId: j.packageId,
+        data: j as unknown as Record<string, unknown>,
+      })),
+    ];
+
+    const manifest: StagedPackManifest = {
+      packId: `graywood-pack-${Date.now()}`,
+      generatedAt: new Date().toISOString(),
+      sources: this.queue.map((q) => ({
+        name: q.name,
+        status: q.status,
+        summary: q.resultSummary ?? q.error ?? q.message,
+      })),
+      counts: {
+        monsters: monsters.length,
+        spells: spells.length,
+        items: items.length,
+        journals: journals.length,
+      },
+    };
+
+    const entitiesJsonl = lines.map((line) => JSON.stringify(line)).join('\n');
+    return { manifest, entitiesJsonl };
   }
 
   /**

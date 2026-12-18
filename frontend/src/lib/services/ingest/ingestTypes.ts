@@ -3,7 +3,32 @@
 
 export type AssetCategory = 'source' | 'image' | 'audio' | 'video';
 
-export type IngestItemStatus = 'queued' | 'scanning' | 'processing' | 'done' | 'error';
+export type IngestItemStatus = 'queued' | 'scanning' | 'processing' | 'done' | 'needs_ocr' | 'cancelled' | 'error';
+
+export interface StagedPackManifest {
+  packId: string;
+  generatedAt: string;
+  sources: Array<{
+    name: string;
+    status: IngestItemStatus;
+    summary?: string;
+  }>;
+  counts: {
+    monsters: number;
+    spells: number;
+    items: number;
+    journals: number;
+  };
+}
+
+export interface StagedEntityLine {
+  entityType: 'monster' | 'spell' | 'item' | 'journal';
+  id: string;
+  name: string;
+  sourceBook?: string;
+  packageId?: string;
+  data: Record<string, unknown>;
+}
 
 export interface IngestScanEntry {
   name: string;

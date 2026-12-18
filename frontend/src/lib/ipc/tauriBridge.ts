@@ -239,13 +239,21 @@ export async function searchCampaignFts(query: string): Promise<FtsSearchResult[
     const res = await apiFetch(`/api/lore/search?q=${encodeURIComponent(query)}`);
     if (res && res.ok) {
       const data = await res.json();
-      return (data || []).map((item: any) => ({
-        entity_id: item.id || '',
-        title: item.title || item.document_title || '',
+      const rows = Array.isArray(data)
+        ? data
+        : Array.isArray(data?.matches)
+          ? data.matches
+          : [];
+      return rows.map((item: any) => ({
+        entity_id: item.id || item.chunk_id || '',
+        title: item.title || item.document_title || item.source_file || '',
         snippet: item.snippet || item.content_text || '',
         category: item.category || 'lore',
         rank: item.rank || 0,
       }));
+    }
+    if (res && !res.ok) {
+      console.warn(`REST fallback search_campaign_fts returned HTTP ${res.status}`);
     }
   } catch (err) {
     console.warn('REST fallback search_campaign_fts failed:', err);

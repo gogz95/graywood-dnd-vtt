@@ -54,11 +54,18 @@ export interface DmSecretItem {
 
 export interface DrawingShape {
   id: string;
-  type: 'freehand' | 'rectangle' | 'circle' | 'polygon';
+  type: 'freehand' | 'rectangle' | 'circle' | 'polygon' | 'text' | 'line' | 'arrow';
   points: Array<{ x: number; y: number }>;
   strokeColor: string;
   fillColor?: string;
   lineWidth: number;
+  text?: string;
+  x?: number;
+  y?: number;
+  fontSize?: number;
+  visibility?: 'dm' | 'players' | 'shared' | 'shared-on-reveal';
+  revealed?: boolean;
+  minZoom?: number;
 }
 
 export interface WeatherFxConfig {
@@ -252,11 +259,26 @@ export function renderGridLayer(rc: LayerStackRenderContext): void {
  * 3. Drawings Layer: Freehand and geometric annotations
  */
 export function renderDrawingsLayer(rc: LayerStackRenderContext): void {
-  const { ctx, drawings } = rc;
+  const { ctx, drawings, isDm, viewport } = rc;
   if (!drawings || drawings.length === 0) return;
 
   ctx.save();
   for (const d of drawings) {
+    const vis = d.visibility ?? 'shared';
+    if (!isDm && (vis === 'dm' || (vis === 'shared-on-reveal' && !d.revealed))) {
+      continue;
+    }
+    if (d.minZoom !== undefined && viewport.zoom < d.minZoom) {
+      continue;
+    }
+    if (d.type === 'text' && d.text && d.x !== undefined && d.y !== undefined) {
+      const fontPx = d.fontSize ?? 16;
+      if (fontPx * viewport.zoom < 6) continue;
+      ctx.font = `600 ${fontPx}px sans-serif`;
+      ctx.fillStyle = d.strokeColor || '#fbbf24';
+      ctx.fillText(d.text, d.x, d.y);
+      continue;
+    }
     if (!d.points || d.points.length === 0) continue;
     ctx.strokeStyle = d.strokeColor || '#fbbf24';
     ctx.lineWidth = d.lineWidth || 2;

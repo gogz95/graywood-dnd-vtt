@@ -18,13 +18,17 @@ class SyncClient {
 
   private lastHostname = 'localhost';
   private lastPort: number | undefined = undefined;
+  private lastPin: string | undefined = undefined;
   private listenersAttached = false;
 
-  connect(hostname = 'localhost', port?: number) {
+  connect(hostname = 'localhost', port?: number, pin?: string) {
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return;
 
     this.lastHostname = hostname;
     this.lastPort = port;
+    if (pin !== undefined) {
+      this.lastPin = pin;
+    }
     this.isManuallyClosed = false;
     this.isOfflinePaused = false;
     this.retryCount = 0;
@@ -49,7 +53,11 @@ class SyncClient {
     try {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const targetHost = (this.lastHostname && this.lastPort) ? `${this.lastHostname}:${this.lastPort}` : window.location.host;
-      const url = `${protocol}//${targetHost}/ws`;
+      const params = new URLSearchParams({ role: 'player' });
+      if (this.lastPin) {
+        params.set('pin', this.lastPin);
+      }
+      const url = `${protocol}//${targetHost}/ws?${params.toString()}`;
 
       this.ws = new WebSocket(url);
 
@@ -59,8 +67,11 @@ class SyncClient {
         this.retryCount = 0;
         this.startHeartbeat();
 
-        // Request full state resynchronization on fresh connect or wake
+        // Request full state resynchronization and verify player PIN on fresh connect or wake
         this.requestSync();
+        if (this.lastPin) {
+          this.sendRaw({ type: 'AUTH_REQUEST', pin: this.lastPin, role: 'player' });
+        }
       };
 
       this.ws.onmessage = (event) => {
@@ -69,7 +80,25 @@ class SyncClient {
           const eventType = data.type || data.event;
           const payload = data.payload || data.event || data;
 
-          if (eventType === 'tokens:update' || data.tokens) {
+          if (eventType === 'AUTH_SUCCESS') {
+            window.dispatchEvent(new CustomEvent('sync:auth:success', { detail: data }));
+          } else if (eventType === 'AUTH_FAILURE') {
+            window.dispatchEvent(new CustomEvent('sync:auth:failure', { detail: data }));
+          } else if (eventType === 'STATE_SNAPSHOT') {
+            const tokensList = Array.isArray(data.tokens)
+              ? data.tokens
+              : Array.isArray(data.payload?.tokens)
+                ? data.payload.tokens
+                : [];
+            window.dispatchEvent(
+              new CustomEvent<VttToken[]>('sync:tokens:update', { detail: tokensList })
+            );
+            if (data.payload) {
+              window.dispatchEvent(
+                new CustomEvent('sync:full:update', { detail: data.payload })
+              );
+            }
+          } else if (eventType === 'tokens:update' || data.tokens) {
             window.dispatchEvent(
               new CustomEvent<VttToken[]>('sync:tokens:update', {
                 detail: data.payload || data.tokens || []
@@ -95,9 +124,14 @@ class SyncClient {
             payload?.type === 'FOG_UPDATE'
           ) {
             const fogData = payload?.type === 'FOG_UPDATE' ? payload : data;
+            const polygons =
+              fogData.polygons ??
+              fogData.fog?.polygons ??
+              fogData.fog?.revealed_polygons ??
+              (Array.isArray(fogData.fog) ? fogData.fog : []);
             window.dispatchEvent(
               new CustomEvent('sync:fog:update', {
-                detail: fogData.polygons || []
+                detail: Array.isArray(polygons) ? polygons : []
               })
             );
           } else if (
@@ -119,9 +153,14 @@ class SyncClient {
                 new CustomEvent('sync:map:update', { detail: sub })
               );
             } else if (sub.type === 'FOG_UPDATE') {
+              const polygons =
+                sub.polygons ??
+                sub.fog?.polygons ??
+                sub.fog?.revealed_polygons ??
+                (Array.isArray(sub.fog) ? sub.fog : []);
               window.dispatchEvent(
                 new CustomEvent('sync:fog:update', {
-                  detail: sub.polygons || []
+                  detail: Array.isArray(polygons) ? polygons : []
                 })
               );
             } else if (sub.type === 'SYNC_FULL_STATE') {
@@ -159,7 +198,7 @@ class SyncClient {
     this.stopHeartbeat();
     this.heartbeatTimer = setInterval(() => {
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-        this.send('ping', { timestamp: Date.now() });
+        this.send('PING', { timestamp: Date.now() }, true);
       }
     }, 15000);
   }
@@ -220,21 +259,29 @@ class SyncClient {
    * Sends full-sync request across WebSocket and dispatches local sync signal.
    */
   public requestSync() {
-    this.send('REQUEST_SYNC', { timestamp: Date.now() });
-    this.send('sync:request', { timestamp: Date.now() });
+    this.sendRaw({
+      type: 'CLIENT_HELLO',
+      role: 'player',
+      ...(this.lastPin ? { pin: this.lastPin } : {}),
+      timestamp: Date.now(),
+    });
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('sync:request:full'));
     }
   }
 
-  send(event: string, payload: unknown) {
+  private sendRaw(frame: Record<string, unknown>) {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {
-        this.ws.send(JSON.stringify({ event, payload }));
+        this.ws.send(JSON.stringify(frame));
       } catch (err) {
         console.warn('[SyncClient] Failed sending WebSocket payload:', err);
       }
     }
+  }
+
+  send(type: string, payload: unknown, ephemeral = false) {
+    this.sendRaw({ type, ...(ephemeral ? { ephemeral: true } : {}), payload });
   }
 
   disconnect(manual = true) {

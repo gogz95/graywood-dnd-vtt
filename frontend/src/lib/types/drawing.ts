@@ -1,7 +1,7 @@
 // src/lib/types/drawing.ts
 // Freehand Drawing, Vector Shape, and Text Annotation Schemas for Battlemap Canvas
 
-export type DrawingLayerType = 'dm' | 'shared';
+export type DrawingLayerType = 'dm' | 'players' | 'shared' | 'shared-on-reveal';
 
 export type DrawingTool =
   | 'none'
@@ -19,6 +19,8 @@ export interface BaseDrawing {
   layer: DrawingLayerType;
   strokeColor: string;
   strokeWidth: number;
+  revealed?: boolean;
+  minZoom?: number;
   alpha: number;
   createdAt?: number;
 }

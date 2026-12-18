@@ -12,6 +12,8 @@ export type SoundEventType =
   | 'turn_bell'
   | 'door_open';
 
+import { audioEngine as unifiedAudioEngine } from './AudioEngine';
+
 export class SoundboardBridge {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -24,19 +26,35 @@ export class SoundboardBridge {
   }
 
   private getAudioContext(): AudioContext | null {
-    if (!this.ctx && typeof window !== 'undefined') {
-      const AudioContextClass = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioContextClass) {
-        this.ctx = new AudioContextClass();
+    const shared = unifiedAudioEngine.getSharedContext();
+    if (shared && typeof shared.createGain === 'function') {
+      if (this.ctx !== shared) {
+        this.ctx = shared;
+        this.masterGain = null;
+      }
+      if (!this.masterGain) {
         this.masterGain = this.ctx.createGain();
         this.masterGain.gain.setValueAtTime(this.isMuted ? 0 : this.volumeLevel, this.ctx.currentTime);
         this.masterGain.connect(this.ctx.destination);
       }
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      if (this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
     }
     return this.ctx;
+  }
+
+  public dispose(): void {
+    for (const audio of this.soundAssetCache.values()) {
+      audio.pause();
+      audio.src = '';
+    }
+    this.soundAssetCache.clear();
+    try {
+      this.masterGain?.disconnect();
+    } catch {}
+    this.masterGain = null;
+    this.ctx = null;
   }
 
   public setMuted(muted: boolean): void {

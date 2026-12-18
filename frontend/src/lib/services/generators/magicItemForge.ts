@@ -568,22 +568,25 @@ export async function saveMagicItemToCompendium(item: CustomItemDefinition): Pro
   // 3. SQLite REST backend persistence
   if (typeof fetch !== 'undefined') {
     try {
-      await fetch('/api/compendium/items', {
+      const res = await fetch('/api/compendium/items', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           id: item.id,
           name: item.name,
-          type: item.type,
+          item_type: item.type,
           rarity: item.rarity,
-          cost_gp: item.costGp || 0,
+          cost: `${item.costGp || 0} gp`,
           weight: item.weight,
-          description: item.description,
+          description_text: item.description,
           source: 'Magic Item Forge'
         })
       });
-    } catch {
-      // Backend may be offline in dev/test; IndexedDB & Dexie provide primary offline guarantee
+      if (!res.ok) {
+        console.warn(`[magicItemForge] SQLite item persist returned HTTP ${res.status}`);
+      }
+    } catch (err) {
+      console.warn('[magicItemForge] SQLite item persist unavailable (offline):', err);
     }
   }
 }

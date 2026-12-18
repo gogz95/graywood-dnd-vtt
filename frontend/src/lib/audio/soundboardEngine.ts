@@ -61,19 +61,39 @@ class SoundboardEngine {
   }
 
   public async getContext(): Promise<AudioContext> {
-    if (!this.ctx && typeof window !== 'undefined') {
-      const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AC) {
-        this.ctx = new AC();
+    const { audioEngine: unifiedAudioEngine } = await import('./AudioEngine');
+    const shared = await unifiedAudioEngine.resumeContext();
+    if (!this.ctx || this.ctx !== shared) {
+      this.ctx = shared;
+      if (this.ctx && typeof this.ctx.createGain === 'function' && !this.masterGain) {
         this.setupGraph();
       }
     }
-
-    if (this.ctx && this.ctx.state === 'suspended') {
-      await this.ctx.resume();
-    }
-
     return this.ctx!;
+  }
+
+  public dispose(): void {
+    if (this.atmosphereInterval) {
+      clearInterval(this.atmosphereInterval);
+      this.atmosphereInterval = null;
+    }
+    if (this.combatInterval) {
+      clearInterval(this.combatInterval);
+      this.combatInterval = null;
+    }
+    try {
+      this.atmosphereSource?.disconnect();
+    } catch {}
+    try {
+      this.combatSource?.disconnect();
+    } catch {}
+    this.atmosphereSource = null;
+    this.combatSource = null;
+    this.masterGain = null;
+    this.atmosphereGain = null;
+    this.combatGain = null;
+    this.sfxGain = null;
+    this.ctx = null;
   }
 
   private setupGraph(): void {

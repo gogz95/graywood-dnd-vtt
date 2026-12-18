@@ -7,9 +7,11 @@ services:
     restart: unless-stopped
     environment:
       GRAYWOOD_HOST: 0.0.0.0:4242
+      GRAYWOOD_DATA_DIR: /data
+      GRAYWOOD_CAMPAIGN_DIR: /data/campaign
       GRAYWOOD_DB_PATH: /data/campaign.db
       GRAYWOOD_ASSETS_DIR: /app/dist
-      GRAYWOOD_SECRET_KEY: ${GRAYWOOD_SECRET_KEY:-graywood-selfhost-change-me-key}
+      GRAYWOOD_SECRET_KEY: ${GRAYWOOD_SECRET_KEY:-}
     volumes:
       - graywood_data:/data
     expose:

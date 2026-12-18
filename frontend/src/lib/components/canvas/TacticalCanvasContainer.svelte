@@ -43,6 +43,7 @@
   import { mapLayers } from '../../stores/mapLayerStore.svelte';
   import CanvasDrawingToolbar, { type DrawTool } from '../map/CanvasDrawingToolbar.svelte';
   import { canvasToolStore } from '../../stores/canvasToolStore';
+  import { drawingStore } from '../../stores/drawingStore.svelte';
   import { chatStore } from '../../stores/chatStore.svelte';
   import { importDungeonScrawlFile } from '../../importers/dungeonScrawlImporter';
   import { initDmSyncListener, cleanupDmSyncListener, broadcastBattlematUpdate } from '../../services/battlematSyncBridge';
@@ -161,6 +162,8 @@
   let videoRenderer: VideoBackgroundRenderer | null = null;
   let videoFrameCanvas: HTMLCanvasElement | null = null;
   let videoFrameCtx: CanvasRenderingContext2D | null = null;
+  let activeBlobObjectUrl: string | null = null;
+  let currentFloorId: string | null = null;
   let showSettings = $state(false);
 
   // ── Vector Map & Lighting State ───────────────────────────────────────────
@@ -200,7 +203,7 @@
     if (selected) {
       if (selected.textureBlob) {
         const url = URL.createObjectURL(selected.textureBlob);
-        loadMapFromUrl(url);
+        loadMapFromUrl(url, selected.textureBlob.type);
       }
       gridSize = selected.grid?.sizePx || 60;
       gridOpacity = selected.grid?.opacity ?? 0.35;
@@ -416,7 +419,64 @@
       })),
       overheadTiles: [],
       dmSecrets: [],
-      drawings: [],
+      drawings: drawingStore.drawings.map((d): DrawingShape => {
+        if (d.type === 'freehand') {
+          const pts: Array<{ x: number; y: number }> = [];
+          for (let i = 0; i + 1 < d.points.length; i += 2) {
+            pts.push({ x: d.points[i], y: d.points[i + 1] });
+          }
+          return {
+            id: d.id,
+            type: 'freehand',
+            points: pts,
+            strokeColor: d.strokeColor,
+            lineWidth: d.strokeWidth,
+            visibility: d.layer,
+            revealed: d.revealed,
+            minZoom: d.minZoom,
+          };
+        }
+        if (d.type === 'text') {
+          return {
+            id: d.id,
+            type: 'text',
+            points: [{ x: d.x, y: d.y }],
+            strokeColor: d.color || d.strokeColor,
+            lineWidth: d.strokeWidth,
+            text: d.text,
+            x: d.x,
+            y: d.y,
+            fontSize: d.fontSize,
+            visibility: d.layer,
+            revealed: d.revealed,
+            minZoom: d.minZoom,
+          };
+        }
+        const b = d.bounds;
+        const pts =
+          d.type === 'line' || d.type === 'arrow'
+            ? [
+                { x: b.startX ?? b.x, y: b.startY ?? b.y },
+                { x: b.endX ?? b.x + b.width, y: b.endY ?? b.y + b.height },
+              ]
+            : [
+                { x: b.x, y: b.y },
+                { x: b.x + b.width, y: b.y },
+                { x: b.x + b.width, y: b.y + b.height },
+                { x: b.x, y: b.y + b.height },
+              ];
+        return {
+          id: d.id,
+          type: d.type,
+          points: pts,
+          strokeColor: d.strokeColor,
+          fillColor: d.fillColor,
+          lineWidth: d.strokeWidth,
+          visibility: d.layer,
+          revealed: d.revealed,
+          minZoom: d.minZoom,
+        };
+      }),
       weather: {
         type: 'none',
         intensity: 0,
@@ -1311,9 +1371,23 @@
   }
 
   // ── Map image loading ──────────────────────────────────────────────────────
-  function loadMapFromUrl(url: string) {
+  function loadMapFromUrl(url: string, mimeTypeHint?: string) {
+    if (activeBlobObjectUrl && activeBlobObjectUrl !== url) {
+      try {
+        URL.revokeObjectURL(activeBlobObjectUrl);
+      } catch (_) {}
+      activeBlobObjectUrl = null;
+    }
+    if (url.startsWith('blob:')) {
+      activeBlobObjectUrl = url;
+    }
+
+    const isVideo =
+      /\.(mp4|webm|ogg)([?#]|$)/i.test(url) ||
+      Boolean(mimeTypeHint && mimeTypeHint.toLowerCase().startsWith('video/'));
+
     // Route animated video battlemaps through VideoBackgroundRenderer
-    if (/\.(mp4|webm|ogg)([?#]|$)/i.test(url)) {
+    if (isVideo) {
       if (!videoRenderer) videoRenderer = new VideoBackgroundRenderer();
       videoRenderer.loadVideo(url, { loop: true, muted: true }).then((el) => {
         // Ensure an off-screen canvas exists to blit video frames into mapImage
@@ -1325,6 +1399,12 @@
         videoFrameCanvas.height = el.videoHeight || 1080;
         mapImg = null; // clear static image
         mapImageUrl = url;
+        broadcastBattlematUpdate({
+          type: 'MAP_TEXTURE_UPDATE',
+          url,
+          width: videoFrameCanvas.width,
+          height: videoFrameCanvas.height,
+        });
       }).catch(() => {});
       return;
     }
@@ -1350,8 +1430,27 @@
     const file = (e.target as HTMLInputElement).files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
-    loadMapFromUrl(url);
+    loadMapFromUrl(url, file.type);
     mapImageUrl = file.name;
+  }
+
+  function handleFloorChanged(e: Event) {
+    const detail = (e as CustomEvent<{ id?: string; assetUrl?: string; previousFloorId?: string | null; floor?: { id?: string; assetUrl?: string } }>).detail;
+    if (!detail) return;
+    const outgoingId = detail.previousFloorId ?? currentFloorId;
+    if (outgoingId) {
+      mapLayers.saveFloorFog(outgoingId, canvasStore.fogExplored);
+    }
+    const incoming = detail.floor ?? detail;
+    if (incoming?.id) {
+      currentFloorId = incoming.id;
+      const restored = mapLayers.getFloorFog(incoming.id);
+      canvasStore.fogExplored = [...restored];
+      canvasStore.broadcast('FOG_EXPLORED_SYNC', canvasStore.fogExplored);
+    }
+    if (incoming?.assetUrl && incoming.assetUrl !== mapImageUrl) {
+      loadMapFromUrl(incoming.assetUrl);
+    }
   }
 
   // ── Spawn token ────────────────────────────────────────────────────────────
@@ -1413,7 +1512,7 @@
     if (!detail) return;
     const targetUrl = detail.videoUrl || detail.dataUrl || detail.url;
     if (targetUrl) {
-      loadMapFromUrl(targetUrl);
+      loadMapFromUrl(targetUrl, detail.videoUrl ? 'video/mp4' : undefined);
       if (detail.fileName) {
         mapImageUrl = detail.fileName;
         mapImageInput = detail.fileName;
@@ -1557,11 +1656,11 @@
       return;
     }
 
-    // 3. Raster map image (PNG, SVG, JPG, WEBP) -> Automatic direct push to battlemat
-    if (/\.(png|svg|jpg|jpeg|webp)$/i.test(name)) {
+    // 3. Raster or Animated Video Battlemap -> Automatic direct push to battlemat
+    if (/\.(png|svg|jpg|jpeg|webp|mp4|webm|ogg)$/i.test(name) || file.type.startsWith('video/')) {
       await pushMapToBattlemat(file, { name: file.name, gridSize });
       const url = URL.createObjectURL(file);
-      loadMapFromUrl(url);
+      loadMapFromUrl(url, file.type);
       mapImageUrl = file.name;
       mapImageInput = file.name;
       applyDmViewport(0, 0, 1.0, false);
@@ -1651,6 +1750,7 @@
     window.addEventListener('vtt:context-tool', handleContextTool);
     window.addEventListener('vtt:open-grid-calibration', handleOpenGridCalibration);
     window.addEventListener('vtt:trigger-ping', handleTriggerPing);
+    window.addEventListener('map:floor-changed', handleFloorChanged);
     rafId = requestAnimationFrame(render);
   });
 
@@ -1674,7 +1774,14 @@
     window.removeEventListener('vtt:context-tool', handleContextTool);
     window.removeEventListener('vtt:open-grid-calibration', handleOpenGridCalibration);
     window.removeEventListener('vtt:trigger-ping', handleTriggerPing);
+    window.removeEventListener('map:floor-changed', handleFloorChanged);
     cleanupDmSyncListener();
+    if (activeBlobObjectUrl) {
+      try {
+        URL.revokeObjectURL(activeBlobObjectUrl);
+      } catch (_) {}
+      activeBlobObjectUrl = null;
+    }
     if (mapImageUrl && mapImageUrl.startsWith('blob:')) {
       try {
         URL.revokeObjectURL(mapImageUrl);
@@ -1945,7 +2052,7 @@
       </div>
       <label class="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold rounded cursor-pointer transition-colors whitespace-nowrap">
         📁 File…
-        <input type="file" accept="image/*" class="hidden" onchange={handleMapFileInput} />
+        <input type="file" accept="image/*,video/mp4,video/webm,video/ogg" class="hidden" onchange={handleMapFileInput} />
       </label>
       {#if mapImageUrl}
         <button onclick={() => { mapImg = null; mapImageUrl = ''; }} class="text-rose-500 hover:text-rose-300 text-xs transition-colors">✕ Clear Map</button>

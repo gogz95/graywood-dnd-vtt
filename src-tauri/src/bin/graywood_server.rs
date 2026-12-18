@@ -1,7 +1,11 @@
 use graywood_vtt_lib::{
     init_database, resolve_campaign_db_path, run_server, AppState, DEFAULT_SERVER_ADDR,
 };
+use sha2::{Digest, Sha256};
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn resolve_assets_dir() -> PathBuf {
     if let Ok(env_dir) = std::env::var("GRAYWOOD_ASSETS_DIR") {
@@ -25,6 +29,22 @@ fn resolve_assets_dir() -> PathBuf {
     PathBuf::from("./dist")
 }
 
+fn generate_ephemeral_secret_key() -> Vec<u8> {
+    let mut hasher = Sha256::new();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(std::process::id().to_le_bytes());
+    for _ in 0..4 {
+        let mut s = RandomState::new().build_hasher();
+        s.write_u128(nanos);
+        hasher.update(s.finish().to_le_bytes());
+    }
+    hasher.finalize().to_vec()
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("Starting Graywood VTT Headless Server...");
@@ -43,12 +63,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     println!("Serving static client assets from: {:?}", assets_dir);
 
     let secret_key = match std::env::var("GRAYWOOD_SECRET_KEY") {
-        Ok(val) if val.trim().len() >= 16 => val.into_bytes(),
+        Ok(val)
+            if val.trim().len() >= 16
+                && val.trim() != "graywood-selfhost-change-me-key"
+                && val.trim() != "graywood_vtt_dm_workstation_secret_key_9876543210" =>
+        {
+            val.into_bytes()
+        }
         _ => {
             eprintln!(
-                "[WARN] GRAYWOOD_SECRET_KEY unset or < 16 bytes; using default development HMAC key."
+                "[WARN] GRAYWOOD_SECRET_KEY unset, weak, or < 16 bytes; generating ephemeral per-process HMAC key."
             );
-            b"graywood_vtt_dm_workstation_secret_key_9876543210".to_vec()
+            generate_ephemeral_secret_key()
         }
     };
 
@@ -58,6 +84,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .unwrap_or_else(|| DEFAULT_SERVER_ADDR.to_string());
 
     let app_state = AppState::new(conn, secret_key, assets_dir);
+
+    if let Ok(camp_dir) = std::env::var("GRAYWOOD_CAMPAIGN_DIR") {
+        let trimmed = camp_dir.trim();
+        if !trimmed.is_empty() {
+            let camp_path = PathBuf::from(trimmed);
+            std::fs::create_dir_all(&camp_path)?;
+            *app_state.campaign_dir.write().await = Some(camp_path.clone());
+            println!("Mounted campaign directory at: {:?}", camp_path);
+        }
+    }
+
     run_server(app_state, &bind_addr).await?;
     Ok(())
 }

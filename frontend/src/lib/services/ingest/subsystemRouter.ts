@@ -103,11 +103,14 @@ async function persistMapVectorToBackend(
     console.warn('[SubsystemRouter] Tauri vector geometry invoke unavailable; using HTTP:', err);
   }
   try {
-    await fetch('/api/campaign/save-map-vector', {
+    const res = await apiFetch('/api/map/save_vector', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(req),
     });
+    if (res && !res.ok) {
+      console.warn(`[SubsystemRouter] SQLite map vector persistence failed: HTTP ${res.status}`);
+    }
   } catch (err) {
     console.warn('[SubsystemRouter] SQLite map vector persistence warning:', err);
   }
@@ -189,10 +192,16 @@ async function getItemBlob(item: IngestQueueItem): Promise<Blob> {
 /**
  * Routes a single asset to its target subsystem.
  */
+export interface RouteAssetResult {
+  success: boolean;
+  summary: string;
+  status?: 'done' | 'needs_ocr';
+}
+
 export async function routeAsset(
   item: IngestQueueItem,
   onProgress?: (percent: number, message: string) => void
-): Promise<{ success: boolean; summary: string }> {
+): Promise<RouteAssetResult> {
   const ext = item.extension.toLowerCase();
 
   switch (item.category) {
@@ -221,7 +230,7 @@ async function routeSourceMaterial(
   item: IngestQueueItem,
   ext: string,
   onProgress?: (percent: number, message: string) => void
-): Promise<{ success: boolean; summary: string }> {
+): Promise<RouteAssetResult> {
   onProgress?.(20, 'Reading source text...');
 
   if (ext === 'pdf') {
@@ -254,6 +263,10 @@ async function routeSourceMaterial(
       result.facilitiesExtracted.length +
       result.itemsExtracted.length +
       result.tablesExtracted.length;
+    const isLikelyScanned =
+      totalFound === 0 &&
+      result.pagesProcessed > 0 &&
+      result.warnings.some((w) => /image-only|scanned|no text|empty/i.test(w));
     const summary =
       totalFound > 0
         ? `Extracted ${result.monstersExtracted.length} monsters, ${result.spellsExtracted.length} spells, ${result.itemsExtracted.length} items, ${result.tablesExtracted.length} tables`
@@ -263,6 +276,7 @@ async function routeSourceMaterial(
     return {
       success: true,
       summary,
+      status: isLikelyScanned ? 'needs_ocr' : 'done',
     };
   }
 
@@ -316,8 +330,8 @@ async function routeSourceMaterial(
     return { success: true, summary: `Extracted & parsed ${extractedCount} files from archive` };
   }
 
-  if (ext === 'json' || ext === 'jsonl' || ext === 'md' || ext === 'txt') {
-    onProgress?.(45, 'Sniffing schema and normalizing content...');
+  if (ext === 'json' || ext === 'jsonl') {
+    onProgress?.(45, 'Sniffing schema and normalizing JSON content...');
     const text = await getItemText(item);
     const packageId = item.name.replace(/\.[^/.]+$/, '');
     const sniffResult = await sniffAndClassify(text, item.name);
@@ -375,6 +389,23 @@ async function routeSourceMaterial(
       if (parsed.spells.length > 0) await compendiumDb.spells.bulkPut(parsed.spells);
       await notifyMonstersUpdated();
       return { success: true, summary: `Parsed ${parsed.monsters.length} monsters, ${parsed.spells.length} spells` };
+    }
+  }
+
+  if (ext === 'md' || ext === 'txt') {
+    onProgress?.(45, 'Sniffing mixed markdown/text statblocks and lore...');
+    const text = await getItemText(item);
+    const packageId = item.name.replace(/\.[^/.]+$/, '');
+    const sniffResult = await sniffAndClassify(text, item.name);
+    if (sniffResult.confidence >= 0.7 && sniffResult.extractedRecords) {
+      const committed = await ingestClassifiedContent(sniffResult, packageId);
+      if (committed.committedCount > 0) {
+        await notifyMonstersUpdated();
+        return {
+          success: true,
+          summary: `Auto-classified ${sniffResult.format}: committed ${committed.committedCount} records to ${committed.destination}`,
+        };
+      }
     }
   }
 

@@ -16,10 +16,19 @@ function createPropStore() {
     activeMapId = mapId;
     try {
       const res = await apiFetch(`/api/maps/${encodeURIComponent(mapId)}/props`);
-      if (!res || !res.ok) { props = []; return; }
+      if (!res) {
+        props = [];
+        return;
+      }
+      if (!res.ok) {
+        console.warn(`[propStore] Failed loading props for '${mapId}': HTTP ${res.status}`);
+        props = [];
+        return;
+      }
       const data = await res.json();
       props = Array.isArray(data) ? data : [];
-    } catch {
+    } catch (err) {
+      console.warn(`[propStore] Error loading props for '${mapId}':`, err);
       props = [];
     }
   }
@@ -27,13 +36,16 @@ function createPropStore() {
   async function saveProps(): Promise<void> {
     if (!activeMapId) return;
     try {
-      await apiFetch(`/api/maps/${encodeURIComponent(activeMapId)}/props`, {
+      const res = await apiFetch(`/api/maps/${encodeURIComponent(activeMapId)}/props`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(props),
       });
-    } catch {
-      // Offline / no backend — state lives in memory
+      if (res && !res.ok) {
+        console.warn(`[propStore] Failed persisting props for '${activeMapId}': HTTP ${res.status}`);
+      }
+    } catch (err) {
+      console.warn(`[propStore] Error persisting props for '${activeMapId}':`, err);
     }
   }
 
