@@ -476,7 +476,7 @@
     }
   }
 
-  // ── Aleamos Black Orb Extraction Protocol ──────────────────────────────────
+  // ── Stasis / Black Orb Extraction Protocol ─────────────────────────────────
   let activePartyMembers = $derived(roster.filter(m => !m.isOrbSealed && !m.isNpc));
   let partyEffectiveCr = $derived(
     calculatePartyEffectiveCr(roster).effectiveCr
@@ -955,7 +955,7 @@
               </div>
             </div>
 
-            <!-- Aleamos 0-HP Exhaustion Trigger Badge -->
+            <!-- 5e 0-HP Exhaustion Trigger Badge -->
             {#if member.exhaustion && member.exhaustion > 0}
               <div class="p-2 rounded-xl bg-rose-950/70 border border-rose-800/60 space-y-0.5">
                 <div class="flex items-center justify-between text-[11px]">
@@ -1017,7 +1017,7 @@
                 <button
                   onclick={() => inspectedMemberId = member.id}
                   class="px-2 py-1 bg-amber-950/70 hover:bg-amber-900 border border-amber-700/50 text-amber-300 text-[10px] font-bold rounded transition-colors flex items-center gap-1"
-                  title="Open Full 5e Aleamos Character Sheet"
+                  title="Open Full 5e Character Sheet"
                 >
                   <span>📜</span> Sheet
                 </button>
@@ -1250,7 +1250,7 @@
 {/if}
 
 <!-- ═══════════════════════════════════════════════════════════════════════
-     FULL 5E ALEAMOS CHARACTER SHEET INSPECTOR MODAL
+     FULL 5E CHARACTER SHEET INSPECTOR MODAL
 ════════════════════════════════════════════════════════════════════════════ -->
 {#if inspectedMember}
   <CharacterSheetModal

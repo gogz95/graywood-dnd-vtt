@@ -1122,27 +1122,36 @@ async fn handle_socket(socket: WebSocket, state: AppState, query: WsQuery) {
                                 temp_hp,
                             } => {
                                 let conn = db.lock().await;
-                                let _ = conn.execute(
+                                if let Err(err) = conn.execute(
                                     "UPDATE characters SET current_hp = ?1, temp_hp = ?2 WHERE id = ?3 OR lower(name) = lower(?3)",
                                     rusqlite::params![current_hp, temp_hp, character_id],
-                                );
-                                let _ = conn.execute(
+                                ) {
+                                    eprintln!("[ws] Failed to persist character HP for '{}': {}", character_id, err);
+                                }
+                                if let Err(err) = conn.execute(
                                     "UPDATE active_combatants SET hp_current = ?1, temp_hp = ?2 WHERE id = ?3 OR token_id = ?3 OR lower(name) = lower(?3)",
                                     rusqlite::params![current_hp, temp_hp, character_id],
-                                );
+                                ) {
+                                    eprintln!("[ws] Failed to persist active_combatant HP for '{}': {}", character_id, err);
+                                }
                             }
                             WsEvent::BlackOrbToggle {
                                 character_id,
                                 is_orb_sealed,
                             } => {
                                 let conn = db.lock().await;
-                                let _ = conn.execute(
+                                if let Err(err) = conn.execute(
                                     "UPDATE characters SET is_orb_sealed = ?1 WHERE id = ?2",
                                     rusqlite::params![
                                         if *is_orb_sealed { 1 } else { 0 },
                                         character_id
                                     ],
-                                );
+                                ) {
+                                    eprintln!(
+                                        "[ws] Failed to persist is_orb_sealed for '{}': {}",
+                                        character_id, err
+                                    );
+                                }
                             }
                             WsEvent::Handout {
                                 id,

@@ -970,7 +970,7 @@ pub async fn import_campaign_bundle(
                     .unwrap_or(0) as i32;
 
                 if !id.is_empty() && !name.is_empty() {
-                    let _ = conn.execute(
+                    conn.execute(
                         "INSERT OR REPLACE INTO characters (
                             id, name, pin, current_hp, max_hp, temp_hp,
                             hit_dice_current, hit_dice_max, base_ac, speed,
@@ -983,7 +983,17 @@ pub async fn import_campaign_bundle(
                             passive_perception, spell_slots_json, inventory_json,
                             is_orb_sealed, resurrection_sickness,
                         ],
-                    );
+                    )
+                    .map_err(|e| {
+                        eprintln!(
+                            "[campaign_dir] Failed to restore character '{}': {}",
+                            id, e
+                        );
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Failed to restore character '{}': {}", id, e),
+                        )
+                    })?;
                     restored_chars += 1;
                 }
             }
@@ -1013,11 +1023,21 @@ pub async fn import_campaign_bundle(
                 let created_at = enc.get("created_at").and_then(|v| v.as_i64()).unwrap_or(0);
 
                 if !id.is_empty() {
-                    let _ = conn.execute(
+                    conn.execute(
                         "INSERT OR REPLACE INTO encounters (id, name, round, current_turn_index, is_active, created_at)
                          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                         rusqlite::params![id, name, round, turn, is_active, created_at],
-                    );
+                    )
+                    .map_err(|e| {
+                        eprintln!(
+                            "[campaign_dir] Failed to restore encounter '{}': {}",
+                            id, e
+                        );
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Failed to restore encounter '{}': {}", id, e),
+                        )
+                    })?;
                 }
             }
         }
@@ -1029,11 +1049,18 @@ pub async fn import_campaign_bundle(
                 .and_then(|v| v.as_i64())
                 .unwrap_or(0);
             let updated_at = cs.get("updated_at").and_then(|v| v.as_i64()).unwrap_or(0);
-            let _ = conn.execute(
+            conn.execute(
                 "INSERT OR REPLACE INTO campaign_state (id, epoch_days, current_epoch_seconds, updated_at)
                  VALUES ('global', ?1, ?2, ?3)",
                 rusqlite::params![epoch_days, epoch_secs, updated_at],
-            );
+            )
+            .map_err(|e| {
+                eprintln!("[campaign_dir] Failed to restore campaign_state: {}", e);
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("Failed to restore campaign_state: {}", e),
+                )
+            })?;
         }
 
         if let Some(c_name) = dump.get("campaign_name").and_then(|v| v.as_str()) {
@@ -1127,14 +1154,18 @@ pub async fn advance_campaign_time_seconds(
 
     let new_epoch_seconds = ((epoch_days * 86400) + (current_day_sec as u64)) as i64;
 
-    let _ = conn.execute(
+    conn.execute(
         "UPDATE campaign_state
          SET epoch_days = ?1,
              current_epoch_seconds = ?2,
              updated_at = ?3
          WHERE id = 'global'",
         rusqlite::params![epoch_days, new_epoch_seconds, new_epoch_seconds],
-    );
+    )
+    .map_err(|e| {
+        eprintln!("[campaign_dir] Failed to update campaign_state time: {}", e);
+        StatusCode::INTERNAL_SERVER_ERROR
+    })?;
 
     let formatted_time = format_clock_time(current_day_sec);
 
@@ -1177,7 +1208,7 @@ pub async fn save_map_vector_geometry_endpoint(
 
     let mut count = 0;
     for w in &payload.walls {
-        let _ = conn.execute(
+        conn.execute(
             "INSERT INTO wall_colliders (id, map_id, x1, y1, x2, y2, blocks_light, blocks_movement)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
@@ -1194,7 +1225,14 @@ pub async fn save_map_vector_geometry_endpoint(
                     0
                 },
             ],
-        );
+        )
+        .map_err(|e| {
+            eprintln!(
+                "[campaign_dir] Failed to insert wall collider '{}' for map '{}': {}",
+                w.id, payload.map_id, e
+            );
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
         count += 1;
     }
 

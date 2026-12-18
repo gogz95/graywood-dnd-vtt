@@ -230,7 +230,7 @@ pub fn parse_pdf_bytes(file_name: &str, bytes: &[u8]) -> Result<PdfImportReport,
 
     let extract_encounters = |lines: &[String]| -> Vec<ParsedEncounter> {
         let mut encounters = Vec::new();
-        // Common standard 5e monsters from 5e-database
+        // Common standard 5e monsters from 5e-bits/5e-srd-api (5e-database archived Oct 2, 2026)
         let monster_catalogs = [
             "Goblin",
             "Goblins",

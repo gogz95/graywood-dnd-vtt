@@ -245,7 +245,7 @@ export async function applyDamageToToken(
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
-// 5E CONDITION MECHANICAL ENFORCEMENT (Adapted from 5e-bits/5e-database)
+// 5E CONDITION MECHANICAL ENFORCEMENT (Adapted from 5e-bits/5e-srd-api; 5e-database archived Oct 2, 2026)
 // ═════════════════════════════════════════════════════════════════════════════
 
 export interface SavingThrowEvaluation {

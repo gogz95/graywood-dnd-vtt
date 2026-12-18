@@ -1,7 +1,7 @@
 <script lang="ts">
   // play/+page.svelte — Hardened Player Mobile/Tablet Companion Portal
   // Enforces strict PIN gateway, zero data leakage prior to auth, "Wrong PIN" rejection,
-  // Live Combat Banner, Mobile Character HUD, Aleamos Tri-Stat Init, 0-HP Exhaustion, RP Sunder, DM Whispers, Dice Tray, Handouts.
+  // Live Combat Banner, Mobile Character HUD, 5e Initiative, 0-HP Exhaustion, RP Sunder, DM Whispers, Dice Tray, Handouts.
 
   import { onMount, onDestroy } from 'svelte';
   import {
@@ -776,7 +776,7 @@
     setTimeout(() => { tradeToast = null; }, 3000);
   }
 
-  // ── Character State Mutations (Aleamos Rules) ──────────────────────────────
+  // ── Character State Mutations (5e Rules) ───────────────────────────────────
   function modifyHp(delta: number) {
     if (!character) return;
     const { nextHp, nextExhaustion, exhaustionTriggered } = applyHpMutationWithExhaustionCheck(
@@ -970,7 +970,7 @@
         <div class="w-16 h-16 rounded-2xl bg-indigo-600/20 border border-indigo-500/30 flex items-center justify-center text-3xl mx-auto shadow-lg shadow-indigo-600/10">
           🛡️
         </div>
-        <h1 class="text-xl font-black text-slate-100 uppercase tracking-widest">ALEAMOS COMPANION</h1>
+        <h1 class="text-xl font-black text-slate-100 uppercase tracking-widest">GRAYWOOD COMPANION</h1>
         <p class="text-xs text-slate-400">Enter your 4-digit table PIN to connect</p>
       </div>
 
@@ -1286,7 +1286,7 @@
           </div>
         </div>
 
-        <!-- Aleamos 0-HP Exhaustion Tracker -->
+        <!-- 5e 0-HP Exhaustion Tracker -->
         {#if character.exhaustion > 0}
           <div class="p-2.5 rounded-xl bg-rose-950/60 border border-rose-800/50 space-y-1">
             <div class="flex items-center justify-between text-xs">

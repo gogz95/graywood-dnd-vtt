@@ -866,10 +866,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                         final_conditions =
                                             serde_json::from_str(&cond_json).unwrap_or_default();
                                         final_current_hp = (hp_curr + delta_hp).clamp(0, hp_max);
-                                        let _ = conn.execute(
+                                        if let Err(err) = conn.execute(
                                             "UPDATE active_combatants SET hp_current = ?1 WHERE id = ?2 OR token_id = ?2",
                                             rusqlite::params![final_current_hp, target_entity_id],
-                                        );
+                                        ) {
+                                            eprintln!("[companion_ws] Failed to persist active_combatants HP for '{}': {}", target_entity_id, err);
+                                        }
                                     } else {
                                         // Check if target is a character
                                         let char_row: Option<(String, i32, i32, i32, i32)> = conn
@@ -890,10 +892,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                             final_is_player = true;
                                             final_current_hp =
                                                 (hp_curr + delta_hp).clamp(0, hp_max);
-                                            let _ = conn.execute(
+                                            if let Err(err) = conn.execute(
                                                 "UPDATE characters SET current_hp = ?1 WHERE id = ?2 OR name = ?2",
                                                 rusqlite::params![final_current_hp, target_entity_id],
-                                            );
+                                            ) {
+                                                eprintln!("[companion_ws] Failed to persist characters HP for '{}': {}", target_entity_id, err);
+                                            }
                                         }
                                     }
                                 }
@@ -973,10 +977,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                     conds.retain(|c| !c.eq_ignore_ascii_case("Concentrating"));
                                     let new_cond_json = serde_json::to_string(&conds)
                                         .unwrap_or_else(|_| "[]".to_string());
-                                    let _ = conn.execute(
+                                    if let Err(err) = conn.execute(
                                         "UPDATE active_combatants SET conditions_json = ?1 WHERE id = ?2 OR token_id = ?2",
                                         rusqlite::params![new_cond_json, entity_id],
-                                    );
+                                    ) {
+                                        eprintln!("[companion_ws] Failed to clear concentration for '{}': {}", entity_id, err);
+                                    }
 
                                     hub_clone.broadcast(CompanionServerMsg::CombatantSync {
                                         combatants: vec![CombatantSummary {
@@ -1129,10 +1135,12 @@ async fn handle_companion_socket(socket: WebSocket, state: AppState) {
                                         serde_json::to_string(&owner_ids).unwrap_or_default();
                                     {
                                         let conn = db_clone.lock().await;
-                                        let _ = conn.execute(
+                                        if let Err(err) = conn.execute(
                                             "UPDATE active_combatants SET owner_ids_json = ?1 WHERE token_id = ?2",
                                             rusqlite::params![owner_json, token_id],
-                                        );
+                                        ) {
+                                            eprintln!("[companion_ws] Failed to persist token owners for '{}': {}", token_id, err);
+                                        }
                                     }
                                     let _ = ws_sender_clone.send(WsEvent::TokenOwnerAssigned {
                                         token_id,
@@ -1332,10 +1340,19 @@ pub async fn assign_token_owners(
     let owner_json = serde_json::to_string(&payload.owner_ids).unwrap_or_default();
     {
         let conn = state.db.lock().await;
-        let _ = conn.execute(
+        if let Err(err) = conn.execute(
             "UPDATE active_combatants SET owner_ids_json = ?1 WHERE token_id = ?2",
             rusqlite::params![owner_json, token_id],
-        );
+        ) {
+            eprintln!(
+                "[companion_hub] Failed to persist token owners for '{}': {}",
+                token_id, err
+            );
+            return Json(serde_json::json!({
+                "success": false,
+                "error": format!("Failed to persist token owners: {}", err)
+            }));
+        }
     }
     let _ = state.ws_sender.send(WsEvent::TokenOwnerAssigned {
         token_id,
@@ -1636,15 +1653,25 @@ pub(crate) fn persist_companion_hp_update(
         };
         let next_temp = temp_hp.unwrap_or(existing_temp).max(0);
 
-        let _ = conn.execute(
+        if let Err(err) = conn.execute(
             "UPDATE characters SET current_hp = ?1, temp_hp = ?2 WHERE id = ?3",
             rusqlite::params![next_hp, next_temp, cid],
-        );
-        let _ = conn.execute(
+        ) {
+            eprintln!(
+                "[companion_hub] Failed to persist character HP for '{}': {}",
+                cid, err
+            );
+        }
+        if let Err(err) = conn.execute(
             "UPDATE active_combatants SET hp_current = ?1, temp_hp = ?2 \
              WHERE id = ?3 OR token_id = ?3 OR lower(name) = lower(?4)",
             rusqlite::params![next_hp, next_temp, cid, cname],
-        );
+        ) {
+            eprintln!(
+                "[companion_hub] Failed to persist active_combatant HP for '{}': {}",
+                cid, err
+            );
+        }
 
         let (initiative, conditions): (i32, Vec<String>) = conn
             .query_row(
@@ -1710,10 +1737,15 @@ pub(crate) fn persist_companion_hp_update(
             existing_hp
         };
         let next_temp = temp_hp.unwrap_or(existing_temp).max(0);
-        let _ = conn.execute(
+        if let Err(err) = conn.execute(
             "UPDATE active_combatants SET hp_current = ?1, temp_hp = ?2 WHERE id = ?3",
             rusqlite::params![next_hp, next_temp, aid],
-        );
+        ) {
+            eprintln!(
+                "[companion_hub] Failed to persist combatant HP for '{}': {}",
+                aid, err
+            );
+        }
         let conditions: Vec<String> = serde_json::from_str(&cond_json).unwrap_or_default();
         return (
             aid.clone(),
@@ -1786,18 +1818,28 @@ pub(crate) fn persist_companion_character_sync(
     if let Some((cid, cname, existing_hp, max_hp, existing_temp)) = existing {
         if let Some(slots) = spell_slots {
             if let Ok(json_str) = serde_json::to_string(slots) {
-                let _ = conn.execute(
+                if let Err(err) = conn.execute(
                     "UPDATE characters SET spell_slots_json = ?1 WHERE id = ?2",
                     rusqlite::params![json_str, cid],
-                );
+                ) {
+                    eprintln!(
+                        "[companion_hub] Failed to persist spell_slots for '{}': {}",
+                        cid, err
+                    );
+                }
             }
         }
         if let Some(inv) = inventory {
             if let Ok(json_str) = serde_json::to_string(inv) {
-                let _ = conn.execute(
+                if let Err(err) = conn.execute(
                     "UPDATE characters SET inventory_json = ?1 WHERE id = ?2",
                     rusqlite::params![json_str, cid],
-                );
+                ) {
+                    eprintln!(
+                        "[companion_hub] Failed to persist inventory for '{}': {}",
+                        cid, err
+                    );
+                }
             }
         }
 
@@ -1806,24 +1848,39 @@ pub(crate) fn persist_companion_character_sync(
         if resolved_hp.is_some() || resolved_temp.is_some() {
             let final_hp = resolved_hp.unwrap_or(existing_hp);
             let final_temp = resolved_temp.unwrap_or(existing_temp);
-            let _ = conn.execute(
+            if let Err(err) = conn.execute(
                 "UPDATE characters SET current_hp = ?1, temp_hp = ?2 WHERE id = ?3",
                 rusqlite::params![final_hp, final_temp, cid],
-            );
-            let _ = conn.execute(
+            ) {
+                eprintln!(
+                    "[companion_hub] Failed to sync character HP for '{}': {}",
+                    cid, err
+                );
+            }
+            if let Err(err) = conn.execute(
                 "UPDATE active_combatants SET hp_current = ?1, temp_hp = ?2 \
                  WHERE id = ?3 OR token_id = ?3 OR lower(name) = lower(?4)",
                 rusqlite::params![final_hp, final_temp, cid, cname],
-            );
+            ) {
+                eprintln!(
+                    "[companion_hub] Failed to sync active_combatant HP for '{}': {}",
+                    cid, err
+                );
+            }
         }
 
         if let Some(cur) = currency {
             if let Ok(json_str) = serde_json::to_string(cur) {
                 let meta_key = format!("character_currency:{}", cid);
-                let _ = conn.execute(
+                if let Err(err) = conn.execute(
                     "INSERT OR REPLACE INTO campaign_meta (key, value) VALUES (?1, ?2)",
                     rusqlite::params![meta_key, json_str],
-                );
+                ) {
+                    eprintln!(
+                        "[companion_hub] Failed to persist currency for '{}': {}",
+                        cid, err
+                    );
+                }
             }
         }
 
@@ -1844,10 +1901,15 @@ pub(crate) fn persist_companion_character_sync(
     if let Some(cur) = currency {
         if let Ok(json_str) = serde_json::to_string(cur) {
             let meta_key = format!("character_currency:{}", fallback_id);
-            let _ = conn.execute(
+            if let Err(err) = conn.execute(
                 "INSERT OR REPLACE INTO campaign_meta (key, value) VALUES (?1, ?2)",
                 rusqlite::params![meta_key, json_str],
-            );
+            ) {
+                eprintln!(
+                    "[companion_hub] Failed to persist fallback currency for '{}': {}",
+                    fallback_id, err
+                );
+            }
         }
     }
 
