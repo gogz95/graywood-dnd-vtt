@@ -192,21 +192,30 @@ async function getItemBlob(item: IngestQueueItem): Promise<Blob> {
 /**
  * Routes a single asset to its target subsystem.
  */
+export interface RouteAssetOptions {
+  signal?: AbortSignal;
+  resumeFromPage?: number;
+  onCheckpoint?: (completedPage: number, totalPages: number) => void;
+}
+
 export interface RouteAssetResult {
   success: boolean;
   summary: string;
   status?: 'done' | 'needs_ocr';
+  needsOcrReason?: string;
+  pagesProcessed?: number;
 }
 
 export async function routeAsset(
   item: IngestQueueItem,
-  onProgress?: (percent: number, message: string) => void
+  onProgress?: (percent: number, message: string) => void,
+  options?: RouteAssetOptions
 ): Promise<RouteAssetResult> {
   const ext = item.extension.toLowerCase();
 
   switch (item.category) {
     case 'source':
-      return await routeSourceMaterial(item, ext, onProgress);
+      return await routeSourceMaterial(item, ext, onProgress, options);
 
     case 'image':
       return await routeImageOrMap(item, ext, onProgress);
@@ -229,7 +238,8 @@ export async function routeAsset(
 async function routeSourceMaterial(
   item: IngestQueueItem,
   ext: string,
-  onProgress?: (percent: number, message: string) => void
+  onProgress?: (percent: number, message: string) => void,
+  options?: RouteAssetOptions
 ): Promise<RouteAssetResult> {
   onProgress?.(20, 'Reading source text...');
 
@@ -253,9 +263,18 @@ async function routeSourceMaterial(
     }
 
     const blob = await getItemBlob(item);
-    const result = await extractAndStoreCompendiumSource(blob, item.name, (pct, msg) => {
-      onProgress?.(Math.min(95, 30 + Math.round(pct * 0.65)), msg);
-    });
+    const result = await extractAndStoreCompendiumSource(
+      blob,
+      item.name,
+      (pct, msg) => {
+        onProgress?.(Math.min(95, 30 + Math.round(pct * 0.65)), msg);
+      },
+      {
+        resumeFromPage: options?.resumeFromPage,
+        signal: options?.signal,
+        onCheckpoint: options?.onCheckpoint,
+      }
+    );
     await notifyMonstersUpdated();
     const totalFound =
       result.monstersExtracted.length +
@@ -264,19 +283,27 @@ async function routeSourceMaterial(
       result.itemsExtracted.length +
       result.tablesExtracted.length;
     const isLikelyScanned =
-      totalFound === 0 &&
-      result.pagesProcessed > 0 &&
-      result.warnings.some((w) => /image-only|scanned|no text|empty/i.test(w));
+      Boolean(result.needsOcrReason) ||
+      (totalFound === 0 &&
+        result.pagesProcessed > 0 &&
+        result.warnings.some((w) => /image-only|scanned|no text|low text density|empty/i.test(w)));
+    const needsOcrReason = isLikelyScanned
+      ? result.needsOcrReason || result.warnings[0] || 'Low text density / scanned PDF requires OCR'
+      : undefined;
     const summary =
       totalFound > 0
         ? `Extracted ${result.monstersExtracted.length} monsters, ${result.spellsExtracted.length} spells, ${result.itemsExtracted.length} items, ${result.tablesExtracted.length} tables`
-        : result.warnings.length > 0
-          ? result.warnings[0]
-          : 'No statblocks found (Narrative/Reference Source)';
+        : needsOcrReason
+          ? needsOcrReason
+          : result.warnings.length > 0
+            ? result.warnings[0]
+            : 'No statblocks found (Narrative/Reference Source)';
     return {
       success: true,
       summary,
       status: isLikelyScanned ? 'needs_ocr' : 'done',
+      needsOcrReason,
+      pagesProcessed: result.pagesProcessed,
     };
   }
 

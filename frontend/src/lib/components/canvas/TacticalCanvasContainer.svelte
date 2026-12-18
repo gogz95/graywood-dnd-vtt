@@ -41,6 +41,7 @@
   import GeneratorDrawer from '../map/GeneratorDrawer.svelte';
   import GridCalibrationModal from '../map/GridCalibrationModal.svelte';
   import { mapLayers } from '../../stores/mapLayerStore.svelte';
+  import { loadGridCalibration, saveGridCalibration } from '../../services/gridCalibration';
   import CanvasDrawingToolbar, { type DrawTool } from '../map/CanvasDrawingToolbar.svelte';
   import { canvasToolStore } from '../../stores/canvasToolStore';
   import { drawingStore } from '../../stores/drawingStore.svelte';
@@ -1389,7 +1390,7 @@
     // Route animated video battlemaps through VideoBackgroundRenderer
     if (isVideo) {
       if (!videoRenderer) videoRenderer = new VideoBackgroundRenderer();
-      videoRenderer.loadVideo(url, { loop: true, muted: true }).then((el) => {
+      videoRenderer.loadVideo(url, { loop: true, muted: true, revokeBlobOnDispose: false }).then((el) => {
         // Ensure an off-screen canvas exists to blit video frames into mapImage
         if (!videoFrameCanvas) {
           videoFrameCanvas = document.createElement('canvas');
@@ -1410,6 +1411,12 @@
     }
     // Static image path
     if (videoRenderer) { videoRenderer.destroy(); videoRenderer = null; }
+    if (videoFrameCanvas) {
+      videoFrameCanvas.width = 0;
+      videoFrameCanvas.height = 0;
+      videoFrameCanvas = null;
+      videoFrameCtx = null;
+    }
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.onload = () => {
@@ -1435,7 +1442,13 @@
   }
 
   function handleFloorChanged(e: Event) {
-    const detail = (e as CustomEvent<{ id?: string; assetUrl?: string; previousFloorId?: string | null; floor?: { id?: string; assetUrl?: string } }>).detail;
+    const detail = (e as CustomEvent<{
+      id?: string;
+      assetUrl?: string;
+      previousFloorId?: string | null;
+      gridConfig?: { pixelsPerSquare?: number };
+      floor?: { id?: string; assetUrl?: string; gridConfig?: { pixelsPerSquare?: number } };
+    }>).detail;
     if (!detail) return;
     const outgoingId = detail.previousFloorId ?? currentFloorId;
     if (outgoingId) {
@@ -1447,6 +1460,10 @@
       const restored = mapLayers.getFloorFog(incoming.id);
       canvasStore.fogExplored = [...restored];
       canvasStore.broadcast('FOG_EXPLORED_SYNC', canvasStore.fogExplored);
+    }
+    if (incoming?.gridConfig?.pixelsPerSquare && Number.isFinite(incoming.gridConfig.pixelsPerSquare)) {
+      gridSize = incoming.gridConfig.pixelsPerSquare;
+      canvasStore.setGridSize(gridSize);
     }
     if (incoming?.assetUrl && incoming.assetUrl !== mapImageUrl) {
       loadMapFromUrl(incoming.assetUrl);
@@ -1742,6 +1759,11 @@
     window.addEventListener('keydown', handleKeyDown);
     window.addEventListener('keyup', handleKeyUp);
     reloadTacticalMapsList();
+    const persistedCalibration = loadGridCalibration(activeBattlemapId);
+    if (persistedCalibration?.pixelsPerSquare) {
+      gridSize = persistedCalibration.pixelsPerSquare;
+      canvasStore.setGridSize(persistedCalibration.pixelsPerSquare);
+    }
     window.addEventListener('vtt:maps-updated', reloadTacticalMapsList);
     window.addEventListener('vtt:campaign-assets-refreshed', reloadTacticalMapsList);
     window.addEventListener('vtt:load-battle-map', handleBattleMapEvent);
@@ -2189,13 +2211,14 @@
   <GridCalibrationModal
     bind:isOpen={showGridCalibration}
     onApply={(config) => {
-      gridSize = config.pixelsPerSquare;
-      canvasStore.setGridSize(config.pixelsPerSquare);
+      const saved = saveGridCalibration(config, activeBattlemapId);
+      gridSize = saved.pixelsPerSquare;
+      canvasStore.setGridSize(saved.pixelsPerSquare);
       if (activeBattlemapId) {
         mapsDb.tacticalMaps.update(activeBattlemapId, {
-          'grid.sizePx': config.pixelsPerSquare,
-          'grid.offsetX': config.offsetX,
-          'grid.offsetY': config.offsetY,
+          'grid.sizePx': saved.pixelsPerSquare,
+          'grid.offsetX': saved.offsetX,
+          'grid.offsetY': saved.offsetY,
         }).catch(() => {});
       }
     }}

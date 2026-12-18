@@ -5,13 +5,41 @@ export type AssetCategory = 'source' | 'image' | 'audio' | 'video';
 
 export type IngestItemStatus = 'queued' | 'scanning' | 'processing' | 'done' | 'needs_ocr' | 'cancelled' | 'error';
 
+export type LicenseTier = 'SRD-5.1' | 'CC-BY-4.0' | 'OGL-1.0a' | 'USER_HOMEBREW' | 'RESTRICTED';
+
+export type StagedReviewStatus = 'staged' | 'approved' | 'rejected';
+
+export interface StagedEntityProvenance {
+  source_hash: string;
+  page: number;
+  licenseTier: LicenseTier;
+  sourceName?: string;
+}
+
+export interface IngestCheckpoint {
+  itemKey: string;
+  contentHash: string;
+  status: IngestItemStatus;
+  lastCompletedPage: number;
+  totalPages: number;
+  lastCompletedWindow: number;
+  totalWindows: number;
+  updatedAt: number;
+  summary?: string;
+  needsOcrReason?: string;
+}
+
 export interface StagedPackManifest {
+  schemaVersion: 1;
   packId: string;
   generatedAt: string;
+  licenseTier: LicenseTier;
   sources: Array<{
     name: string;
+    source_hash: string;
     status: IngestItemStatus;
     summary?: string;
+    needsOcrReason?: string;
   }>;
   counts: {
     monsters: number;
@@ -27,6 +55,8 @@ export interface StagedEntityLine {
   name: string;
   sourceBook?: string;
   packageId?: string;
+  provenance: StagedEntityProvenance;
+  reviewStatus?: StagedReviewStatus;
   data: Record<string, unknown>;
 }
 
@@ -70,6 +100,12 @@ export interface IngestQueueItem {
   height?: number;
   gridSize?: number;
   content?: string;
+  contentHash?: string;
+  checkpointPage?: number;
+  totalPages?: number;
+  needsOcrReason?: string;
+  forceRescan?: boolean;
+  durationMs?: number;
 }
 
 export interface IngestCategorySummary {

@@ -1,7 +1,22 @@
-// AudioEngine.ts — Production-Ready Dual-Bus Web Audio Engine
-// Ambience Bus: looping background tracks with 1.5s linear gain crossfade
-// SFX Bus: concurrent one-shot sound effects with independent volume fader
-// Synthesizer Fallbacks: 6 Web Audio procedural synthesizers working out of the box
+// AudioEngine.ts — Production-Ready Multi-Bus Web Audio Engine
+// Ambience, Combat Music, and SFX Busses with cross-stem ducking, catalog indexing & validated presets
+// Synthesizer Fallbacks: Web Audio procedural synthesizers working out of the box
+
+import { apiFetch } from '../network/backendHealth';
+import {
+  type SoundboardDuckingConfig,
+  type SoundboardPadPreset,
+  type SoundboardPresetV1,
+  type SoundboardStem,
+  validateSoundboardPreset,
+} from './soundboardPresets';
+
+export type {
+  SoundboardDuckingConfig,
+  SoundboardPadPreset,
+  SoundboardPresetV1,
+  SoundboardStem,
+};
 
 export interface TrackEntry {
   id: string;
@@ -9,6 +24,8 @@ export interface TrackEntry {
   url: string;
   loop: boolean;
   isAmbience: boolean;
+  assetId?: string | null;
+  volume?: number;
 }
 
 export interface SfxEntry {
@@ -17,12 +34,72 @@ export interface SfxEntry {
   hotkey: number | null; // 1-9 maps to NumPad1-9
   url: string | null;    // null = procedural synthesis
   procedural: boolean;
+  stem?: SoundboardStem;
+  category?: string;
+  assetId?: string | null;
+  volume?: number;
+  loop?: boolean;
+  fadeMs?: number;
+  ducking?: SoundboardDuckingConfig;
+  dmOnly?: boolean;
 }
 
-export interface SoundboardPreset {
-  name: string;
-  pads: SfxEntry[];
+export type SoundboardPreset = SoundboardPresetV1;
+
+export interface AudioCatalogEntry {
+  id: string;
+  label: string;
+  stem: SoundboardStem;
+  category: string;
+  url: string | null;
+  assetId?: string | null;
+  tags: string[];
+  source: 'builtin' | 'ingested' | 'campaign';
+  loop?: boolean;
 }
+
+export type SoundboardSyncEvent =
+  | {
+      type: 'SOUNDBOARD_TRIGGER';
+      padId?: string;
+      id?: string;
+      stem?: SoundboardStem;
+      url?: string | null;
+      label?: string;
+      loop?: boolean;
+      fadeMs?: number;
+      volume?: number;
+      ducking?: SoundboardDuckingConfig;
+      dmOnly?: boolean;
+      dm_only?: boolean;
+      isSecret?: boolean;
+      is_secret?: boolean;
+    }
+  | {
+      type: 'SOUNDBOARD_STOP' | 'AUDIO_STOP';
+      stem?: SoundboardStem | 'all' | 'ambient' | 'music' | 'ambience' | 'combatMusic';
+      bus?: 'all' | 'ambient' | 'music' | 'sfx' | 'ambience' | 'combatMusic';
+    }
+  | {
+      type: 'SOUNDBOARD_PRESET';
+      preset: unknown;
+      replace?: boolean;
+      dmOnly?: boolean;
+      dm_only?: boolean;
+      isSecret?: boolean;
+      is_secret?: boolean;
+    }
+  | {
+      type: 'AUDIO_PLAY';
+      bus?: 'ambient' | 'music' | 'sfx';
+      url: string;
+      track_id?: string | null;
+      label?: string;
+      dmOnly?: boolean;
+      dm_only?: boolean;
+      isSecret?: boolean;
+      is_secret?: boolean;
+    };
 
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -52,12 +129,15 @@ export class AudioEngine {
   private fadeTimers = new Set<ReturnType<typeof setTimeout>>();
   private objectUrls = new Set<string>();
   private duckTimer: ReturnType<typeof setTimeout> | null = null;
+  private isDucked = false;
   private trackEventListener: ((event: Event) => void) | null = null;
   private gestureUnlockBound: (() => void) | null = null;
+  private syncListeners = new Set<EventListener>();
 
-  // Registered tracks and sfx buttons
+  // Registered tracks, sfx buttons & indexed catalog
   private tracks: TrackEntry[] = [];
   private sfxButtons: SfxEntry[] = [];
+  private catalog: AudioCatalogEntry[] = [];
 
   // Output configuration
   private selectedDeviceId = 'default';
@@ -80,11 +160,21 @@ export class AudioEngine {
   }
 
   private ensureGestureUnlock(): void {
-    if (typeof window === 'undefined' || this.gestureUnlockBound) return;
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      this.gestureUnlockBound
+    ) {
+      return;
+    }
     const unlock = () => {
-      this.resumeContext().catch(() => {});
-      window.removeEventListener('pointerdown', unlock);
-      window.removeEventListener('keydown', unlock);
+      this.resumeContext().catch((err) => {
+        console.warn('[AudioEngine] User-gesture AudioContext unlock deferred:', err);
+      });
+      if (typeof window.removeEventListener === 'function') {
+        window.removeEventListener('pointerdown', unlock);
+        window.removeEventListener('keydown', unlock);
+      }
       this.gestureUnlockBound = null;
     };
     this.gestureUnlockBound = unlock;
@@ -93,19 +183,54 @@ export class AudioEngine {
   }
 
   private attachTrackRegistrationListener(): void {
-    if (typeof window === 'undefined' || this.trackEventListener) return;
+    if (
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function' ||
+      this.trackEventListener
+    ) {
+      return;
+    }
     this.trackEventListener = (event: Event) => {
-      const detail = (event as CustomEvent<{ id?: string; name?: string; bus?: string; url?: string }>).detail;
+      const detail = (
+        event as CustomEvent<{
+          id?: string;
+          name?: string;
+          bus?: string;
+          stem?: SoundboardStem;
+          url?: string;
+          assetId?: string;
+          category?: string;
+        }>
+      ).detail;
       if (!detail?.url) return;
       const cleanName = (detail.name || detail.id || 'Audio Track').replace(/\.[^/.]+$/, '');
       const trackId = detail.id || `track-${cleanName.toLowerCase().replace(/\s+/g, '-')}`;
-      if (detail.bus === 'sfx') {
+      const stem: SoundboardStem =
+        detail.stem ??
+        (detail.bus === 'sfx' ? 'sfx' : detail.bus === 'music' ? 'combatMusic' : 'ambience');
+
+      this.registerCatalogEntry({
+        id: trackId,
+        label: cleanName,
+        stem,
+        category: detail.category || (stem === 'sfx' ? 'SFX' : stem === 'combatMusic' ? 'Combat' : 'Ambience'),
+        url: detail.url,
+        assetId: detail.assetId ?? detail.id ?? null,
+        tags: [stem, 'ingested'],
+        source: 'ingested',
+        loop: stem !== 'sfx',
+      });
+
+      if (stem === 'sfx') {
         this.addSfxButton({
           id: `sfx-${trackId}`,
           label: cleanName,
           hotkey: null,
           url: detail.url,
           procedural: false,
+          stem: 'sfx',
+          assetId: detail.assetId ?? trackId,
+          category: detail.category || 'SFX',
         });
       } else {
         this.addTrack({
@@ -113,15 +238,22 @@ export class AudioEngine {
           label: cleanName,
           url: detail.url,
           loop: true,
-          isAmbience: detail.bus !== 'music',
+          isAmbience: stem === 'ambience',
+          assetId: detail.assetId ?? trackId,
         });
       }
     };
     window.addEventListener('vtt:audio-track-registered', this.trackEventListener);
   }
 
+  hasActiveContext(): boolean {
+    return Boolean(this.ctx && this.ctx.state !== 'closed');
+  }
+
   getSharedContext(): AudioContext | null {
     if (typeof window === 'undefined') return this.ctx;
+    this.ensureGestureUnlock();
+    this.attachTrackRegistrationListener();
     if (!this.ctx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
@@ -216,28 +348,169 @@ export class AudioEngine {
   getTracks(): ReadonlyArray<TrackEntry> { return this.tracks; }
   getSfxButtons(): ReadonlyArray<SfxEntry> { return this.sfxButtons; }
   getActiveTrackId(): string | null { return this.activeAmbienceTrackId; }
+  getActiveCombatTrackId(): string | null { return this.activeCombatTrackId; }
+  getIsDucked(): boolean { return this.isDucked; }
+
+  registerCatalogEntry(entry: AudioCatalogEntry): void {
+    const idx = this.catalog.findIndex(
+      (c) => c.id === entry.id || (entry.url !== null && c.url === entry.url)
+    );
+    if (idx >= 0) {
+      this.catalog[idx] = entry;
+      this.catalog = [...this.catalog];
+    } else {
+      this.catalog = [...this.catalog, entry];
+    }
+  }
+
+  getCatalog(filter?: { stem?: SoundboardStem | 'all'; query?: string }): AudioCatalogEntry[] {
+    const stemFilter = filter?.stem ?? 'all';
+    const q = (filter?.query ?? '').trim().toLowerCase();
+    return this.catalog.filter((item) => {
+      if (stemFilter !== 'all' && item.stem !== stemFilter) return false;
+      if (!q) return true;
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.category.toLowerCase().includes(q) ||
+        item.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }
+
+  /**
+   * Indexes campaign audio assets from `/api/campaign/assets/browse?category=audio`
+   * without instantiating any extra AudioContext.
+   */
+  async indexCampaignAudioAssets(
+    fetcher?: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response | null>
+  ): Promise<number> {
+    try {
+      const res = fetcher
+        ? await fetcher('/api/campaign/assets/browse?category=audio')
+        : await apiFetch('/api/campaign/assets/browse?category=audio');
+      if (!res || !res.ok) return 0;
+      const body = await res.json();
+      const rawAssets: Array<{
+        id?: string;
+        name?: string;
+        relative_path?: string;
+        path?: string;
+        url?: string;
+      }> = Array.isArray(body) ? body : Array.isArray(body?.assets) ? body.assets : [];
+
+      let added = 0;
+      for (const asset of rawAssets) {
+        const name = asset.name || asset.relative_path || asset.path || '';
+        if (!/\.(mp3|wav|ogg|flac|webm|m4a)$/i.test(name)) continue;
+        const cleanLabel = name.split(/[\\/]/).pop()?.replace(/\.[^/.]+$/, '') || 'Audio';
+        const lower = name.toLowerCase();
+        const stem: SoundboardStem =
+          lower.includes('sfx') || lower.includes('hit') || lower.includes('dice') || lower.includes('door')
+            ? 'sfx'
+            : lower.includes('combat') || lower.includes('battle') || lower.includes('boss') || lower.includes('music')
+              ? 'combatMusic'
+              : 'ambience';
+        const resolvedUrl =
+          asset.url ||
+          `/api/campaign/assets/${encodeURI((asset.relative_path || asset.path || name).replace(/\\/g, '/'))}`;
+        const id = asset.id || `campaign-${cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+
+        this.registerCatalogEntry({
+          id,
+          label: cleanLabel,
+          stem,
+          category: stem === 'sfx' ? 'Campaign SFX' : stem === 'combatMusic' ? 'Combat Music' : 'Ambience',
+          url: resolvedUrl,
+          assetId: asset.id ?? id,
+          tags: [stem, 'campaign'],
+          source: 'campaign',
+          loop: stem !== 'sfx',
+        });
+
+        if (stem === 'sfx') {
+          this.addSfxButton({
+            id: `sfx-${id}`,
+            label: cleanLabel,
+            hotkey: null,
+            url: resolvedUrl,
+            procedural: false,
+            stem: 'sfx',
+            assetId: asset.id ?? id,
+            category: 'Campaign SFX',
+          });
+        } else {
+          this.addTrack({
+            id,
+            label: cleanLabel,
+            url: resolvedUrl,
+            loop: true,
+            isAmbience: stem === 'ambience',
+            assetId: asset.id ?? id,
+          });
+        }
+        added++;
+      }
+      return added;
+    } catch (err) {
+      console.warn('[AudioEngine] Campaign audio catalog scan failed:', err);
+      return 0;
+    }
+  }
 
   addTrack(entry: TrackEntry): void {
-    if (!this.tracks.find(t => t.id === entry.id)) {
+    const idx = this.tracks.findIndex(t => t.id === entry.id);
+    if (idx >= 0) {
+      this.tracks[idx] = entry;
+      this.tracks = [...this.tracks];
+    } else {
       this.tracks = [...this.tracks, entry];
     }
+    const stem: SoundboardStem = entry.isAmbience !== false ? 'ambience' : 'combatMusic';
+    this.registerCatalogEntry({
+      id: entry.id,
+      label: entry.label,
+      stem,
+      category: stem === 'ambience' ? 'Ambience' : 'Combat Music',
+      url: entry.url,
+      assetId: entry.assetId ?? entry.id,
+      tags: [stem],
+      source: entry.url.startsWith('blob:') ? 'ingested' : 'campaign',
+      loop: entry.loop,
+    });
   }
 
   removeTrack(id: string): void {
     if (this.activeAmbienceTrackId === id) {
-      this.stopTrack();
+      this.stopTrack('ambience');
+    } else if (this.activeCombatTrackId === id) {
+      this.stopTrack('combatMusic');
     }
     this.tracks = this.tracks.filter(t => t.id !== id);
   }
 
   addSfxButton(entry: SfxEntry): void {
-    const existingIndex = this.sfxButtons.findIndex(s => s.id === entry.id);
+    const normalized: SfxEntry = {
+      ...entry,
+      stem: entry.stem ?? 'sfx',
+    };
+    const existingIndex = this.sfxButtons.findIndex(s => s.id === normalized.id);
     if (existingIndex >= 0) {
-      this.sfxButtons[existingIndex] = entry;
+      this.sfxButtons[existingIndex] = normalized;
       this.sfxButtons = [...this.sfxButtons];
     } else {
-      this.sfxButtons = [...this.sfxButtons, entry];
+      this.sfxButtons = [...this.sfxButtons, normalized];
     }
+    this.registerCatalogEntry({
+      id: normalized.id,
+      label: normalized.label,
+      stem: normalized.stem ?? 'sfx',
+      category: normalized.category || (normalized.procedural ? 'Procedural SFX' : 'SFX'),
+      url: normalized.url,
+      assetId: normalized.assetId ?? null,
+      tags: [normalized.stem ?? 'sfx', normalized.procedural ? 'procedural' : 'audio'],
+      source: normalized.procedural ? 'builtin' : 'ingested',
+      loop: normalized.loop ?? false,
+    });
   }
 
   // -----------------------------------------------------------------------
@@ -315,15 +588,25 @@ export class AudioEngine {
   // Ambience Bus — Looping Playback with Linear Crossfade
   // -----------------------------------------------------------------------
 
-  async playTrack(trackId: string): Promise<void> {
+  async playTrack(
+    trackId: string,
+    options?: { fadeMs?: number; loop?: boolean; volume?: number }
+  ): Promise<void> {
     const ctx = await this.resumeContext();
     const track = this.tracks.find(t => t.id === trackId);
     if (!track) return;
 
-    const FADE_DURATION = 1.5; // seconds
+    const FADE_DURATION =
+      options?.fadeMs !== undefined ? Math.max(0.05, options.fadeMs / 1000) : 1.5;
     const now = ctx.currentTime;
     const isAmbience = track.isAmbience !== false;
     const targetBus = (isAmbience ? this.ambienceGain : this.combatMusicGain) ?? this.masterGain;
+    const targetGainLevel =
+      options?.volume !== undefined
+        ? Math.max(0, Math.min(1, options.volume))
+        : track.volume !== undefined
+          ? Math.max(0, Math.min(1, track.volume))
+          : 1;
 
     // Crossfade: smoothly fade out previous track on the same bus
     const prevGain = isAmbience ? this.activeAmbienceGainNode : this.activeCombatGainNode;
@@ -336,8 +619,8 @@ export class AudioEngine {
         try {
           prevSource.stop();
           prevSource.disconnect();
-        } catch {
-          // Track might have already ended
+        } catch (err) {
+          console.warn('[AudioEngine] Stopping faded track source after end:', err);
         }
       }, (FADE_DURATION + 0.1) * 1000);
     }
@@ -352,11 +635,11 @@ export class AudioEngine {
       const buffer = await this.loadBuffer(track.url);
       const source = ctx.createBufferSource();
       source.buffer = buffer;
-      source.loop = track.loop;
+      source.loop = options?.loop ?? track.loop;
 
       const gainNode = ctx.createGain();
       gainNode.gain.setValueAtTime(0, now);
-      gainNode.gain.linearRampToValueAtTime(1, now + FADE_DURATION);
+      gainNode.gain.linearRampToValueAtTime(targetGainLevel, now + FADE_DURATION);
 
       source.connect(gainNode);
       if (targetBus) {
@@ -393,71 +676,195 @@ export class AudioEngine {
     }
   }
 
-  stopTrack(): void {
-    if (this.activeAmbienceSource && this.ctx) {
-      const now = this.ctx.currentTime;
-      const fade = this.activeAmbienceGainNode;
-      if (fade) {
-        fade.gain.setValueAtTime(fade.gain.value, now);
-        fade.gain.linearRampToValueAtTime(0, now + 0.5);
-      }
-      const s = this.activeAmbienceSource;
-      this.scheduleTimeout(() => {
-        try {
-          s.stop();
-          s.disconnect();
-        } catch {
-          // Source already stopped
+  stopTrack(stem: 'ambience' | 'combatMusic' | 'all' = 'ambience'): void {
+    const stopBus = (isAmbience: boolean) => {
+      const activeSource = isAmbience ? this.activeAmbienceSource : this.activeCombatSource;
+      const activeFade = isAmbience ? this.activeAmbienceGainNode : this.activeCombatGainNode;
+      if (activeSource && this.ctx) {
+        const now = this.ctx.currentTime;
+        if (activeFade) {
+          activeFade.gain.setValueAtTime(activeFade.gain.value, now);
+          activeFade.gain.linearRampToValueAtTime(0, now + 0.5);
         }
-      }, 550);
+        this.scheduleTimeout(() => {
+          try {
+            activeSource.stop();
+            activeSource.disconnect();
+          } catch (err) {
+            console.warn('[AudioEngine] Stopping track source after end:', err);
+          }
+        }, 550);
+      }
+      if (isAmbience) {
+        this.activeAmbienceSource = null;
+        this.activeAmbienceGainNode = null;
+        this.activeAmbienceTrackId = null;
+      } else {
+        this.activeCombatSource = null;
+        this.activeCombatGainNode = null;
+        this.activeCombatTrackId = null;
+      }
+    };
+
+    if (stem === 'ambience' || stem === 'all') {
+      stopBus(true);
     }
-    this.activeAmbienceSource = null;
-    this.activeAmbienceGainNode = null;
-    this.activeAmbienceTrackId = null;
+    if (stem === 'combatMusic' || stem === 'all') {
+      stopBus(false);
+    }
   }
 
-  duckAmbience(durationMs = 450, floorRatio = 0.63): void {
-    if (!this.ambienceGain || !this.ctx) return;
+  duckStems(options?: {
+    durationMs?: number;
+    floorRatio?: number;
+    stems?: Array<'ambience' | 'combatMusic'>;
+  }): void {
+    if (!this.ctx) return;
+    const durationMs = Math.max(50, Math.min(30_000, options?.durationMs ?? 450));
+    const floorRatio = Math.max(0.01, Math.min(1, options?.floorRatio ?? 0.35));
+    const stems = options?.stems && options.stems.length > 0 ? options.stems : ['ambience', 'combatMusic'];
     const now = this.ctx.currentTime;
-    const duckedVol = Math.max(0.01, this.ambienceVol * floorRatio);
-    this.ambienceGain.gain.setValueAtTime(Math.max(0.01, this.ambienceGain.gain.value || this.ambienceVol), now);
-    this.ambienceGain.gain.exponentialRampToValueAtTime(duckedVol, now + 0.05);
+
+    for (const stem of stems) {
+      const node = stem === 'ambience' ? this.ambienceGain : this.combatMusicGain;
+      const baseVol = stem === 'ambience' ? this.ambienceVol : this.combatMusicVol;
+      if (!node) continue;
+      const targetVol = Math.max(0, baseVol * floorRatio);
+      node.gain.cancelScheduledValues?.(now);
+      node.gain.setValueAtTime(node.gain.value ?? baseVol, now);
+      node.gain.linearRampToValueAtTime(targetVol, now + 0.05);
+    }
+
+    this.isDucked = true;
     if (this.duckTimer) clearTimeout(this.duckTimer);
     this.duckTimer = setTimeout(() => {
-      if (this.ambienceGain && this.ctx) {
+      this.isDucked = false;
+      if (this.ctx) {
         const t = this.ctx.currentTime;
-        this.ambienceGain.gain.setValueAtTime(Math.max(0.01, this.ambienceGain.gain.value), t);
-        this.ambienceGain.gain.exponentialRampToValueAtTime(Math.max(0.01, this.ambienceVol), t + 0.5);
+        for (const stem of stems) {
+          const node = stem === 'ambience' ? this.ambienceGain : this.combatMusicGain;
+          const baseVol = stem === 'ambience' ? this.ambienceVol : this.combatMusicVol;
+          if (!node) continue;
+          node.gain.cancelScheduledValues?.(t);
+          node.gain.setValueAtTime(node.gain.value ?? 0, t);
+          node.gain.linearRampToValueAtTime(Math.max(0, baseVol), t + 0.4);
+        }
       }
       this.duckTimer = null;
     }, durationMs);
   }
 
-  exportSoundboardPreset(name = 'Custom Soundboard'): SoundboardPreset {
+  duckAmbience(durationMs = 450, floorRatio = 0.63): void {
+    this.duckStems({
+      durationMs,
+      floorRatio,
+      stems: ['ambience', 'combatMusic'],
+    });
+  }
+
+  exportSoundboardPreset(
+    name = 'Custom Soundboard',
+    options?: { id?: string; campaignId?: string }
+  ): SoundboardPresetV1 {
     return {
+      schemaVersion: 1,
+      id: options?.id || `preset-${Date.now()}`,
       name,
-      pads: this.sfxButtons.map((pad) => ({ ...pad })),
+      campaignId: options?.campaignId,
+      updatedAt: new Date().toISOString(),
+      volumes: {
+        master: this.masterVol,
+        ambience: this.ambienceVol,
+        combatMusic: this.combatMusicVol,
+        sfx: this.sfxVol,
+      },
+      ducking: {
+        enabled: true,
+        floorRatio: 0.35,
+        durationMs: 450,
+        stems: ['ambience', 'combatMusic'],
+      },
+      pads: this.sfxButtons.map((pad) => ({
+        id: pad.id,
+        label: pad.label,
+        stem: pad.stem ?? 'sfx',
+        category: pad.category,
+        hotkey: pad.hotkey,
+        url: pad.url,
+        assetId: pad.assetId ?? null,
+        procedural: pad.procedural,
+        volume: pad.volume,
+        loop: pad.loop,
+        fadeMs: pad.fadeMs,
+        ducking: pad.ducking,
+        dmOnly: pad.dmOnly,
+      })),
     };
   }
 
-  importSoundboardPreset(presetOrJson: string | SoundboardPreset): number {
-    const parsed: SoundboardPreset =
-      typeof presetOrJson === 'string' ? JSON.parse(presetOrJson) : presetOrJson;
-    if (!parsed || !Array.isArray(parsed.pads)) return 0;
+  importSoundboardPreset(
+    presetOrJson: string | unknown,
+    options?: { replace?: boolean }
+  ): { valid: boolean; imported: number; errors: string[]; preset?: SoundboardPresetV1 } {
+    const validation = validateSoundboardPreset(presetOrJson);
+    if (!validation.valid || !validation.preset) {
+      return {
+        valid: false,
+        imported: 0,
+        errors: validation.errors,
+      };
+    }
+
+    const parsed = validation.preset;
+    if (options?.replace) {
+      this.sfxButtons = [];
+    }
+    if (parsed.volumes) {
+      if (parsed.volumes.master !== undefined) this.setMasterVolume(parsed.volumes.master);
+      if (parsed.volumes.ambience !== undefined) this.setAmbienceVolume(parsed.volumes.ambience);
+      if (parsed.volumes.combatMusic !== undefined) {
+        this.setCombatMusicVolume(parsed.volumes.combatMusic);
+      }
+      if (parsed.volumes.sfx !== undefined) this.setSfxVolume(parsed.volumes.sfx);
+    }
+
     let imported = 0;
     for (const pad of parsed.pads) {
-      if (pad && typeof pad.id === 'string' && typeof pad.label === 'string') {
-        this.addSfxButton({
+      this.addSfxButton({
+        id: pad.id,
+        label: pad.label,
+        hotkey: pad.hotkey,
+        url: pad.url,
+        procedural: Boolean(pad.procedural || !pad.url),
+        stem: pad.stem,
+        category: pad.category,
+        assetId: pad.assetId ?? null,
+        volume: pad.volume,
+        loop: pad.loop,
+        fadeMs: pad.fadeMs,
+        ducking: pad.ducking,
+        dmOnly: pad.dmOnly,
+      });
+      if ((pad.stem === 'ambience' || pad.stem === 'combatMusic') && pad.url) {
+        this.addTrack({
           id: pad.id,
           label: pad.label,
-          hotkey: typeof pad.hotkey === 'number' ? pad.hotkey : null,
-          url: typeof pad.url === 'string' ? pad.url : null,
-          procedural: Boolean(pad.procedural || !pad.url),
+          url: pad.url,
+          loop: pad.loop ?? true,
+          isAmbience: pad.stem === 'ambience',
+          assetId: pad.assetId ?? null,
+          volume: pad.volume,
         });
-        imported++;
       }
+      imported++;
     }
-    return imported;
+
+    return {
+      valid: true,
+      imported,
+      errors: [],
+      preset: parsed,
+    };
   }
 
   // -----------------------------------------------------------------------
@@ -470,6 +877,28 @@ export class AudioEngine {
     const sfx = this.sfxButtons.find(s => s.id === sfxId);
     if (!sfx) return;
 
+    if (sfx.ducking?.enabled) {
+      this.duckStems(sfx.ducking);
+    }
+
+    if ((sfx.stem === 'ambience' || sfx.stem === 'combatMusic') && sfx.url) {
+      this.addTrack({
+        id: sfx.id,
+        label: sfx.label,
+        url: sfx.url,
+        loop: sfx.loop ?? true,
+        isAmbience: sfx.stem === 'ambience',
+        assetId: sfx.assetId ?? null,
+        volume: sfx.volume,
+      });
+      await this.playTrack(sfx.id, {
+        fadeMs: sfx.fadeMs,
+        loop: sfx.loop ?? true,
+        volume: sfx.volume,
+      });
+      return;
+    }
+
     if (sfx.procedural || !sfx.url) {
       this.synthesizeSfx(sfxId, ctx);
       return;
@@ -481,15 +910,150 @@ export class AudioEngine {
       source.buffer = buffer;
 
       const gainNode = ctx.createGain();
-      gainNode.gain.setValueAtTime(1, ctx.currentTime);
+      const padVol = sfx.volume !== undefined ? Math.max(0, Math.min(1, sfx.volume)) : 1;
+      gainNode.gain.setValueAtTime(padVol, ctx.currentTime);
 
       source.connect(gainNode);
       gainNode.connect(this.sfxGain!);
       source.start(0);
-    } catch {
-      // Fallback to procedural synthesis on asset load failure
+    } catch (err) {
+      console.warn(`[AudioEngine] Falling back to procedural SFX for ${sfxId}:`, err);
       this.synthesizeSfx(sfxId, ctx);
     }
+  }
+
+  async applyRemoteSyncEvent(
+    event: SoundboardSyncEvent,
+    options?: { allowDmOnly?: boolean }
+  ): Promise<boolean> {
+    if (!event || typeof event !== 'object') return false;
+    const allowDmOnly = Boolean(options?.allowDmOnly);
+    const anyEv = event as Record<string, unknown>;
+    if (!allowDmOnly && (anyEv.dmOnly || anyEv.dm_only || anyEv.isSecret || anyEv.is_secret)) {
+      return false;
+    }
+
+    if (event.type === 'SOUNDBOARD_STOP' || event.type === 'AUDIO_STOP') {
+      const target = event.stem ?? event.bus ?? 'all';
+      if (target === 'ambient' || target === 'ambience') {
+        this.stopTrack('ambience');
+      } else if (target === 'music' || target === 'combatMusic') {
+        this.stopTrack('combatMusic');
+      } else if (target === 'all') {
+        this.stopAll();
+      }
+      return true;
+    }
+
+    if (event.type === 'SOUNDBOARD_PRESET') {
+      const check = validateSoundboardPreset(event.preset);
+      if (!check.valid || !check.preset) return false;
+      const safePreset = allowDmOnly
+        ? check.preset
+        : { ...check.preset, pads: check.preset.pads.filter((p) => !p.dmOnly) };
+      return this.importSoundboardPreset(safePreset, { replace: event.replace }).valid;
+    }
+
+    if (event.type === 'SOUNDBOARD_TRIGGER') {
+      if (event.ducking?.enabled) {
+        this.duckStems(event.ducking);
+      }
+      const targetId = event.padId || event.id;
+      if (targetId) {
+        const existing = this.sfxButtons.find((s) => s.id === targetId);
+        if (existing) {
+          if (!allowDmOnly && existing.dmOnly) return false;
+          await this.triggerSfx(existing.id);
+          return true;
+        }
+        const existingTrack = this.tracks.find((t) => t.id === targetId);
+        if (existingTrack) {
+          await this.playTrack(existingTrack.id, {
+            fadeMs: event.fadeMs,
+            loop: event.loop,
+            volume: event.volume,
+          });
+          return true;
+        }
+      }
+      if (event.url) {
+        const stem: SoundboardStem = event.stem ?? 'sfx';
+        const tempId = targetId || `sync-${stem}-${Date.now()}`;
+        this.addSfxButton({
+          id: tempId,
+          label: event.label || 'Remote Cue',
+          hotkey: null,
+          url: event.url,
+          procedural: false,
+          stem,
+          volume: event.volume,
+          loop: event.loop,
+          fadeMs: event.fadeMs,
+        });
+        await this.triggerSfx(tempId);
+        return true;
+      }
+      if (targetId) {
+        await this.resumeContext().then((ctx) => {
+          if (ctx && typeof ctx.createGain === 'function') {
+            this.synthesizeSfx(targetId, ctx);
+          }
+        });
+        return true;
+      }
+      return false;
+    }
+
+    if (event.type === 'AUDIO_PLAY' && event.url) {
+      const trackId = event.track_id || `remote-${Date.now()}`;
+      if (event.bus === 'sfx') {
+        this.addSfxButton({
+          id: trackId,
+          label: event.label || 'SFX',
+          hotkey: null,
+          url: event.url,
+          procedural: false,
+          stem: 'sfx',
+        });
+        await this.triggerSfx(trackId);
+      } else {
+        this.addTrack({
+          id: trackId,
+          label: event.label || 'Remote Track',
+          url: event.url,
+          loop: true,
+          isAmbience: event.bus !== 'music',
+        });
+        await this.playTrack(trackId);
+      }
+      return true;
+    }
+
+    return false;
+  }
+
+  attachRemoteSyncListener(options?: {
+    allowDmOnly?: boolean;
+    guard?: () => boolean;
+  }): () => void {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+      return () => {};
+    }
+    const listener: EventListener = (ev: Event) => {
+      if (options?.guard && !options.guard()) return;
+      const detail = (ev as CustomEvent<SoundboardSyncEvent>).detail;
+      if (detail) {
+        void this.applyRemoteSyncEvent(detail, { allowDmOnly: options?.allowDmOnly });
+      }
+    };
+    this.syncListeners.add(listener);
+    window.addEventListener('vtt:soundboard-sync', listener);
+    return () => {
+      this.syncListeners.delete(listener);
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('vtt:soundboard-sync', listener);
+      }
+    };
   }
 
   /**
@@ -903,7 +1467,9 @@ export class AudioEngine {
       try {
         this.activeAmbienceSource.stop();
         this.activeAmbienceSource.disconnect();
-      } catch {}
+      } catch (err) {
+        console.warn('[AudioEngine] Ambience stopAll cleanup warning:', err);
+      }
       this.activeAmbienceSource = null;
       this.activeAmbienceGainNode = null;
       this.activeAmbienceTrackId = null;
@@ -912,7 +1478,9 @@ export class AudioEngine {
       try {
         this.activeCombatSource.stop();
         this.activeCombatSource.disconnect();
-      } catch {}
+      } catch (err) {
+        console.warn('[AudioEngine] Combat source stopAll cleanup warning:', err);
+      }
       this.activeCombatSource = null;
       this.activeCombatGainNode = null;
       this.activeCombatTrackId = null;
@@ -921,6 +1489,7 @@ export class AudioEngine {
 
   dispose(): void {
     this.stopAll();
+    this.isDucked = false;
     for (const timer of this.fadeTimers) {
       clearTimeout(timer);
     }
@@ -929,7 +1498,7 @@ export class AudioEngine {
       clearTimeout(this.duckTimer);
       this.duckTimer = null;
     }
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       if (this.trackEventListener) {
         window.removeEventListener('vtt:audio-track-registered', this.trackEventListener);
         this.trackEventListener = null;
@@ -939,14 +1508,20 @@ export class AudioEngine {
         window.removeEventListener('keydown', this.gestureUnlockBound);
         this.gestureUnlockBound = null;
       }
+      for (const listener of this.syncListeners) {
+        window.removeEventListener('vtt:soundboard-sync', listener);
+      }
     }
+    this.syncListeners.clear();
     for (const url of this.objectUrls) {
       URL.revokeObjectURL(url);
     }
     this.objectUrls.clear();
     this.bufferCache.clear();
     if (this.ctx && typeof this.ctx.close === 'function' && this.ctx.state !== 'closed') {
-      this.ctx.close().catch(() => {});
+      this.ctx.close().catch((err) => {
+        console.warn('[AudioEngine] AudioContext close failed during dispose:', err);
+      });
     }
     this.ctx = null;
     this.masterGain = null;

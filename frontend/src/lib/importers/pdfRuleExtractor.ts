@@ -28,6 +28,8 @@ export interface ExtractionResult {
   detectedHomebrewRules: RuleDetectionResult[];
   rawChunks: string[];
   pagesProcessed: number;
+  lastCompletedPage?: number;
+  needsOcrReason?: string;
   warnings: string[];
 }
 
@@ -227,10 +229,17 @@ export function reconstructPdfPageLines(
 export async function extractPdfTextPages(
   file: File | Blob | ArrayBuffer | Uint8Array,
   options: {
+    startPage?: number;
     maxPages?: number;
+    signal?: AbortSignal;
+    checkpointInterval?: number;
+    onCheckpoint?: (completedPage: number, totalPages: number) => void;
     onProgress?: (pageNum: number, totalPages: number) => void;
   } = {}
 ): Promise<string[]> {
+  if (options.signal?.aborted) {
+    throw new DOMException('PDF extraction cancelled', 'AbortError');
+  }
   await validatePdfHeader(file);
 
   const pdfjsLib = await import('pdfjs-dist');
@@ -278,7 +287,12 @@ export async function extractPdfTextPages(
 
   try {
     const totalPages = Math.min(pdfDoc.numPages, options.maxPages ?? 2000);
-    for (let pageNum = 1; pageNum <= totalPages; pageNum++) {
+    const firstPage = Math.max(1, options.startPage ?? 1);
+    const interval = Math.max(1, options.checkpointInterval ?? 5);
+    for (let pageNum = firstPage; pageNum <= totalPages; pageNum++) {
+      if (options.signal?.aborted) {
+        throw new DOMException('PDF extraction cancelled', 'AbortError');
+      }
       const page = await pdfDoc.getPage(pageNum);
       try {
         const viewport = page.getViewport({ scale: 1.0 });
@@ -290,6 +304,9 @@ export async function extractPdfTextPages(
 
         pagesText.push(cleanText);
         options.onProgress?.(pageNum, totalPages);
+        if (pageNum % interval === 0 || pageNum === totalPages) {
+          options.onCheckpoint?.(pageNum, totalPages);
+        }
       } finally {
         page.cleanup?.();
       }
@@ -739,8 +756,16 @@ export function parseItemsFromText(
 export async function extractAndStoreCompendiumSource(
   fileOrText: File | Blob | string,
   fileName: string,
-  onProgress?: (percent: number, message: string) => void
+  onProgress?: (percent: number, message: string) => void,
+  options?: {
+    resumeFromPage?: number;
+    signal?: AbortSignal;
+    onCheckpoint?: (completedPage: number, totalPages: number) => void;
+  }
 ): Promise<ExtractionResult> {
+  if (options?.signal?.aborted) {
+    throw new DOMException('Source extraction cancelled', 'AbortError');
+  }
   const packageId = slugifyPackageName(fileName);
   const warnings: string[] = [];
   let chunks: string[] = [];
@@ -749,6 +774,9 @@ export async function extractAndStoreCompendiumSource(
     chunks = [fileOrText];
   } else if (fileName.toLowerCase().endsWith('.pdf') || fileOrText.type === 'application/pdf') {
     chunks = await extractPdfTextPages(fileOrText, {
+      startPage: (options?.resumeFromPage ?? 0) + 1,
+      signal: options?.signal,
+      onCheckpoint: options?.onCheckpoint,
       onProgress: (page, total) => {
         const pct = total > 0 ? Math.round((page / total) * 70) : 10;
         onProgress?.(pct, `Extracting PDF page ${page}/${total}...`);
@@ -777,6 +805,9 @@ export async function extractAndStoreCompendiumSource(
 
   // Sliding 2-page overlap windows catch statblocks spanning across page boundaries
   for (let i = 0; i < nonEmptyChunks.length; i++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('Entity extraction cancelled', 'AbortError');
+    }
     const curr = nonEmptyChunks[i];
     const nextTail = nonEmptyChunks[i + 1] ? '\n' + nonEmptyChunks[i + 1].slice(0, 1800) : '';
     const windowText = curr + nextTail;
@@ -884,6 +915,31 @@ export async function extractAndStoreCompendiumSource(
   // Scan text chunks with Phase 2 heuristic detector
   const detectedHomebrewRules = detectHomebrewRules(nonEmptyChunks);
 
+  const totalEntities =
+    spellsExtracted.length +
+    subclassesExtracted.length +
+    facilitiesExtracted.length +
+    monstersExtracted.length +
+    itemsExtracted.length +
+    tablesExtracted.length;
+  const totalChars = chunks.reduce((sum, c) => sum + c.replace(/\s+/g, '').length, 0);
+  const avgCharsPerPage = chunks.length > 0 ? totalChars / chunks.length : 0;
+
+  let needsOcrReason: string | undefined;
+  if (
+    typeof fileOrText !== 'string' &&
+    chunks.length > 0 &&
+    (nonEmptyChunks.length === 0 || (totalEntities === 0 && avgCharsPerPage < 25))
+  ) {
+    needsOcrReason =
+      nonEmptyChunks.length === 0
+        ? `No selectable text across ${chunks.length} page(s) — scanned PDF requires OCR`
+        : `Low text density (${Math.round(avgCharsPerPage)} chars/page across ${chunks.length} pages) — scanned PDF requires OCR`;
+    if (!warnings.includes(needsOcrReason)) {
+      warnings.push(needsOcrReason);
+    }
+  }
+
   return {
     packageId,
     sourceName: fileName,
@@ -896,6 +952,8 @@ export async function extractAndStoreCompendiumSource(
     detectedHomebrewRules,
     rawChunks: nonEmptyChunks,
     pagesProcessed: chunks.length,
+    lastCompletedPage: (options?.resumeFromPage ?? 0) + chunks.length,
+    needsOcrReason,
     warnings,
   };
 }

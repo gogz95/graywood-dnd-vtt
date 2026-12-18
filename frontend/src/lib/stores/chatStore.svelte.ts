@@ -101,7 +101,8 @@ class ChatStore {
       if (raw) {
         this.messages = JSON.parse(raw);
       }
-    } catch {
+    } catch (err) {
+      console.warn('[chatStore] Failed loading persisted chat history; resetting:', err);
       this.messages = [];
     }
   }
@@ -110,8 +111,8 @@ class ChatStore {
     if (typeof localStorage === 'undefined') return;
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(this.messages.slice(-80)));
-    } catch {
-      // ignore storage quota issues
+    } catch (err) {
+      console.warn('[chatStore] Failed persisting chat history:', err);
     }
   }
 
@@ -129,8 +130,8 @@ class ChatStore {
           }
         }
       };
-    } catch {
-      // BroadcastChannel not available in all headless test environments
+    } catch (err) {
+      console.warn('[chatStore] BroadcastChannel unavailable for cross-tab sync:', err);
     }
 
     // Subscribe to external WebSocket dice rolls from player mobile devices
@@ -311,8 +312,8 @@ class ChatStore {
     if (!isSecret) {
       try {
         this.broadcastChannel?.postMessage(message);
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[chatStore] Failed broadcasting message across BroadcastChannel:', err);
       }
 
       sendWsEvent({

@@ -2,7 +2,7 @@
 <!-- Hierarchical Overland Atlas — CRS.Simple pan/zoom + normalized pins -->
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import {
     fetchAtlasChildren,
     fetchAtlasPins,
@@ -11,6 +11,12 @@
     buildBreadcrumb,
   } from '$lib/db/atlasDb';
   import { mapsDb, type AtlasMapNode, type AtlasPin, type AtlasPinTargetType } from '$lib/db/mapsDb';
+  import {
+    computeClampedPinScale,
+    isVisibleForRole,
+    shouldRenderAtZoom,
+  } from '$lib/canvas/labelVisibilityLod';
+  import { sendWsEvent } from '../../stores/websocketStore';
 
   // ── Props ───────────────────────────────────────────────────────────────────
   let {
@@ -60,8 +66,46 @@
   // ── Root children ───────────────────────────────────────────────────────────
   let rootNodes = $state<AtlasMapNode[]>([]);
   let loadError = $state<string | null>(null);
+  let pinSyncHandler: ((e: Event) => void) | null = null;
 
   onMount(async () => {
+    if (typeof window !== 'undefined') {
+      pinSyncHandler = (e: Event) => {
+        const detail = (e as CustomEvent<{
+          action?: string;
+          pin?: AtlasPin;
+          pinId?: string;
+        }>).detail;
+        if (!detail || !detail.action) return;
+        if (detail.action === 'upsert' && detail.pin) {
+          const incoming = detail.pin;
+          if (currentNode && incoming.atlasMapId && incoming.atlasMapId !== currentNode.id) {
+            return;
+          }
+          if (!isVisibleForRole(incoming, isDmView)) {
+            pins = pins.filter((p) => p.id !== incoming.id);
+            return;
+          }
+          const idx = pins.findIndex((p) => p.id === incoming.id);
+          if (idx >= 0) {
+            pins[idx] = incoming;
+            pins = [...pins];
+          } else {
+            pins = [...pins, incoming];
+          }
+        } else if (detail.action === 'hide' && detail.pinId) {
+          if (!isDmView) {
+            pins = pins.filter((p) => p.id !== detail.pinId);
+          } else {
+            pins = pins.map((p) => (p.id === detail.pinId ? { ...p, revealed: false } : p));
+          }
+        } else if (detail.action === 'delete' && detail.pinId) {
+          pins = pins.filter((p) => p.id !== detail.pinId);
+        }
+      };
+      window.addEventListener('vtt:atlas-pin-update', pinSyncHandler);
+    }
+
     try {
       if (rootNodeId) {
         await navigateTo(rootNodeId);
@@ -70,6 +114,13 @@
       }
     } catch (e: any) {
       loadError = e?.message ?? 'Failed to load atlas';
+    }
+  });
+
+  onDestroy(() => {
+    if (typeof window !== 'undefined' && pinSyncHandler) {
+      window.removeEventListener('vtt:atlas-pin-update', pinSyncHandler);
+      pinSyncHandler = null;
     }
   });
 
@@ -153,9 +204,30 @@
     };
     await upsertAtlasPin(pin);
     pins = [...pins, pin];
+    if (pin.visibility === 'players') {
+      sendWsEvent({ type: 'ATLAS_PIN_UPDATE', action: 'upsert', pin });
+    }
     newPinForm = null;
     pendingPinCoords = null;
     isPinMode = false;
+  }
+
+  async function togglePinReveal(pin: AtlasPin, e: MouseEvent) {
+    e.stopPropagation();
+    if (!isDmView) return;
+    const nextRevealed = !pin.revealed;
+    const updated: AtlasPin = {
+      ...pin,
+      revealed: nextRevealed,
+      visibility: pin.visibility ?? 'shared-on-reveal',
+    };
+    await upsertAtlasPin(updated);
+    pins = pins.map((p) => (p.id === pin.id ? updated : p));
+    if (nextRevealed) {
+      sendWsEvent({ type: 'ATLAS_PIN_UPDATE', action: 'upsert', pin: updated });
+    } else {
+      sendWsEvent({ type: 'ATLAS_PIN_UPDATE', action: 'hide', pinId: pin.id });
+    }
   }
 
   async function handlePinClick(pin: AtlasPin) {
@@ -493,16 +565,15 @@
             </div>
           {/if}
 
-          <!-- Normalized pins (visibility + zoom LOD culled) -->
+          <!-- Normalized pins (visibility + zoom LOD culled + inverse scale clamp) -->
           {#each pins.filter((pin) => {
-            const vis = pin.visibility ?? 'players';
-            const visibleByRole = isDmView || vis === 'players' || (vis === 'shared-on-reveal' && Boolean(pin.revealed));
-            const visibleAtZoom = zoom >= (pin.minZoom ?? 0);
+            const visibleByRole = isVisibleForRole(pin, isDmView);
+            const visibleAtZoom = shouldRenderAtZoom(zoom, { minZoom: pin.minZoom, baseFontSize: 10 });
             return visibleByRole && visibleAtZoom;
-          }) as pin}
+          }) as pin (pin.id)}
             <div
               class="absolute -translate-x-1/2 -translate-y-full z-20 group flex flex-col items-center cursor-pointer"
-              style="left: {pin.x * 100}%; top: {pin.y * 100}%;"
+              style="left: {pin.x * 100}%; top: {pin.y * 100}%; transform: translate(-50%, -100%) scale({computeClampedPinScale(zoom)}); transform-origin: bottom center;"
               onclick={(e) => { e.stopPropagation(); handlePinClick(pin); }}
               onkeydown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); handlePinClick(pin); } }}
               role="button"
@@ -511,19 +582,29 @@
             >
               <span class="text-lg drop-shadow-lg group-hover:scale-125 transition-transform">{pin.iconEmoji || '📍'}</span>
               <span class="text-[9px] font-bold text-white bg-slate-900/80 px-1 py-0.5 rounded shadow whitespace-nowrap max-w-[80px] truncate">{pin.label}</span>
-              <!-- Settlement Ledger button -->
-              <button
-                type="button"
-                title="Generate Settlement Ledger"
-                onclick={(e) => { e.stopPropagation(); generateBurgSettlement(pin); }}
-                class="absolute -top-1 -left-3 text-[9px] opacity-0 group-hover:opacity-100 bg-amber-600 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center transition-opacity"
-              >🏰</button>
-              <!-- Delete button -->
-              <button
-                type="button"
-                onclick={(e) => handleDeletePin(pin.id, e)}
-                class="absolute -top-1 -right-3 text-[9px] opacity-0 group-hover:opacity-100 bg-rose-700 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center transition-opacity"
-              >✕</button>
+              {#if isDmView}
+                {#if pin.visibility === 'shared-on-reveal'}
+                  <button
+                    type="button"
+                    title={pin.revealed ? 'Hide Pin from Players' : 'Reveal Pin to Players'}
+                    onclick={(e) => togglePinReveal(pin, e)}
+                    class="absolute -top-4 left-1/2 -translate-x-1/2 text-[9px] px-1 opacity-0 group-hover:opacity-100 bg-emerald-700 text-white rounded transition-opacity"
+                  >{pin.revealed ? 'Hide' : 'Reveal'}</button>
+                {/if}
+                <!-- Settlement Ledger button -->
+                <button
+                  type="button"
+                  title="Generate Settlement Ledger"
+                  onclick={(e) => { e.stopPropagation(); generateBurgSettlement(pin); }}
+                  class="absolute -top-1 -left-3 text-[9px] opacity-0 group-hover:opacity-100 bg-amber-600 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center transition-opacity"
+                >🏰</button>
+                <!-- Delete button -->
+                <button
+                  type="button"
+                  onclick={(e) => handleDeletePin(pin.id, e)}
+                  class="absolute -top-1 -right-3 text-[9px] opacity-0 group-hover:opacity-100 bg-rose-700 text-white rounded-full w-3.5 h-3.5 flex items-center justify-center transition-opacity"
+                >✕</button>
+              {/if}
             </div>
           {/each}
 

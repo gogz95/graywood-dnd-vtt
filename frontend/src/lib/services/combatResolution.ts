@@ -176,8 +176,8 @@ export async function applyDamageToToken(
           nextConditions = nextConditions.filter(c => c !== 'Concentrating');
           chatStore.sendMessage(`⚡ **${token.name}** lost Concentration (Rolled ${manualSave} vs DC ${dc})!`, 'System');
         }
-      } catch {
-        // User cancelled prompt
+      } catch (err) {
+        console.warn('[combatResolution] Concentration save prompt dismissed or failed:', err);
       }
     }
   }
@@ -215,8 +215,8 @@ export async function applyDamageToToken(
         localStorage.setItem('vtt_party_roster', JSON.stringify(updatedRoster));
         window.dispatchEvent(new CustomEvent('vtt:roster-updated'));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[combatResolution] Failed syncing damaged HP to party roster:', err);
     }
 
     // 5. Update Encounter Dashboard state if combat active
@@ -235,8 +235,8 @@ export async function applyDamageToToken(
         }
         localStorage.setItem('vtt_encounters', JSON.stringify(encData));
       }
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[combatResolution] Failed syncing damaged HP to encounter storage:', err);
     }
   }
 

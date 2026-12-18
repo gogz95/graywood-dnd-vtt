@@ -15,7 +15,7 @@
 ## P0 — Critical (CI & Baseline)
 - [ ] **Sync `package-lock.json` & Playwright CI:** Root (`72ab0c45`) and frontend (`347d1858`) lockfiles synced and verified locally (`npm ci`, `npm ci --prefix frontend`, `test:e2e:ci`); awaiting remote `ubuntu-latest` GitHub Actions Playwright CI confirmation.
 - [ ] **GitHub Actions runner resilience:** Harden CI workflow resilience around `macos-latest` capacity notices.
-- [ ] **Live dual-process E2E smoke check:** Add a live Chromium + real `graywood_server` E2E smoke check covering real `/ws` and `/ws/companion` frames.
+- [x] **Live dual-process E2E smoke check:** Added live Chromium + real `graywood_server` E2E smoke check (`tests/e2e_dual_process_smoke.spec.ts`, `npm run test:e2e:smoke`, and `ci.yml` `ubuntu-latest` artifact job) covering `/api/health`, unauthenticated PIN redaction on `/api/companion/network-info`, and real `/ws` `CLIENT_HELLO` → `STATE_SNAPSHOT` (`SMOKE=0` verified locally).
 
 ## P1 — High (Hygiene, Error Visibility & Reference Sheet)
 - [x] **Remove remaining `ALEAMOS` labels:** Neutralized `ALEAMOS COMPANION` heading and labels in `frontend/src/routes/play/+page.svelte` and `5e Aleamos Character Sheet` tooltip/labels in `frontend/src/lib/components/party/PartyRosterView.svelte` (`347d1858`).
@@ -24,12 +24,12 @@
 - [x] **Reference sheet structural upgrade:** Structural upgrade of `VTT_ARCHITECTURAL_REFERENCES.md` completed with standardized license/reuse tiers, status, target, and action columns (`fef3271a`).
 
 ## P2 — Medium (Hardening, Ergonomics, Self-Hosting & Release)
-- [ ] **Secondary frontend `catch {}` cleanup:** Replace remaining empty/comment-only `catch {}` blocks in `compendiumStore.ts`, `uiTheme.svelte.ts`, `combatResolution.ts`, `campaignStore.svelte.ts`, `chatStore.svelte.ts`, and `audioEngine.ts` with contextual `console.warn` / recovery handling.
-- [ ] **Checkpointed, resumable PDF-to-VTT compilation:** Support slow/thorough first-time compile with bounded page windows + overlap, 2-column reconstruction, `needs_ocr` tagging, staged `pack.manifest.json` + `entities.jsonl` + FTS5 review gate, queue error retention + `taskId` correlation + timeouts, and native statblock extraction wiring.
-- [ ] **SFX libraries & soundboard mapping:** Add SFX catalog indexing, JSON pad presets, a single Web Audio bus with user-gesture unlock and ducking, and WebSocket sync.
-- [ ] **Battlemap formats & rendering:** Support static raster, animated video + GPU disposal, tiled/modular maps, UVTT/vector walls & lighting, multi-floor/fog masks, optional PPI/inch grid calibration, and browser storage backup/eviction reminders.
-- [ ] **Text & visibility layers:** Add canvas labels/pins, handouts, and callouts with `dm` / `players` / `shared-on-reveal` visibility controls and LOD culling.
-- [ ] **Companion, self-hosting & release checks:** Verify PIN reconnect and `AudioContext` / Screen Wake Lock on `/play` and `/mobile`; wire `GRAYWOOD_CAMPAIGN_DIR` in `src-tauri/src/bin/graywood_server.rs`, evaluate feature-gating `tauri` in `src-tauri/Cargo.toml`, and verify `docker compose up --build` on a live Docker daemon; triage the 51 legacy theatre `tests/*.spec.ts` specs outside `test:e2e:ci` (`force: true` / `.catch(() => ...)`); verify magic-byte/schema validation consistency, `git status` cleanliness, and `CREDITS.md`/changelog entries before tagging a release.
+- [x] **Secondary frontend `catch {}` & Rust SQLite error cleanup:** Replaced empty/comment-only `catch {}` blocks in `compendiumStore.ts`, `uiTheme.svelte.ts`, `combatResolution.ts`, `campaignStore.svelte.ts`, `chatStore.svelte.ts`, `AudioEngine.ts`, and `audioEngine.ts` with contextual `console.warn` logging, and replaced swallowed `conn.execute(...)` calls in `commands.rs`, `sourcebook.rs`, `table_extractor.rs`, and `db/mod.rs` with explicit error logs.
+- [ ] **Checkpointed, resumable PDF-to-VTT compilation:** Landed `taskId` worker correlation, `clearCompleted()` preservation of `error`/`needs_ocr`, per-item timeouts/`AbortController` cancellation, `needs_ocr` badges, `pack.manifest.json`/`entities.jsonl` export, and non-blueprint `pdf_compiler.rs` stat/UTF-16BE extraction; remaining: bounded page-window checkpoints and FTS5 review gate.
+- [ ] **SFX libraries & soundboard mapping:** Consolidated shared Web Audio bus, gesture unlock, combat ducking, `vtt:audio-track-registered` subscription, and JSON pad preset import/export (`AudioEngine.ts`, `soundboardEngine.ts`, `soundboardBridge.ts`, `audioStemMixer.ts`, `spatialAudioEngine.svelte.ts`); remaining: curated catalog indexing UI and WS pad triggers.
+- [ ] **Battlemap formats & rendering:** Fixed video `blob:` MIME detection/`MAP_TEXTURE_UPDATE`/revocation and per-floor `fogExplored` isolation (`TacticalCanvasContainer.svelte`, `mapLayerStore.svelte.ts`); remaining: tiled/modular maps, PPI/inch grid calibration UI, and browser storage eviction/backup reminders.
+- [ ] **Text & visibility layers:** Wired `dm` / `players` / `shared-on-reveal` visibility and zoom LOD culling across `DrawingLayer.svelte`, `layerStack.ts`, `TacticalCanvasContainer.svelte`, and `AtlasViewer.svelte`; remaining: dedicated callout/handout canvas pins.
+- [ ] **Companion, self-hosting & release checks:** Wired `GRAYWOOD_CAMPAIGN_DIR` in `graywood_server.rs`, fixed `/play` live `HP_UPDATE`/`CHARACTER_SYNC` binding, strengthened `test:e2e:ci` assertions, and quarantined the 57 legacy theatre specs in `playwright.config.ts` (`legacy-quarantine` project); remaining: evaluate `tauri` feature-gating in `Cargo.toml`, run `docker compose up --build` on a live Docker daemon, and finalize `CREDITS.md`/changelog entries before tagging.
 
 ## P3 — Low / Feature Upgrades (`MIT` / `Apache-2.0` / `ISC` Only, w/ Credit)
 - [ ] **Fuzzy search:** Integrate `leeoniya/uFuzzy` search in `CommandPalette.svelte` and `CompendiumBrowser.svelte`.
@@ -37,7 +37,7 @@
 - [ ] **Incremental addon upgrades:** Upgrade one addon at a time while preserving `?mode=barebones` isolation: `rpg-dice-roller` (`dice-roller/rpg-dice-roller`), `tabletop-hardware` (Svelte 5 + Pixels Web Bluetooth, `PixelsWebDemo` / `foundryvtt/pixels`), `calendar` (`fvtt-seasons-and-stars` / `foundryvtt-simple-calendar`), and `ai-copilot`. Keep `AGPL-3.0`/`GPL-3.0`/`TBD`/unlicensed repos strictly concept-only.
 
 ## P4 — Branch / Post-Release (Large-Scale Structural Changes)
-- [ ] **Rust workspace split:** Separate `graywood-core` / `graywood-server` from `src-tauri`.
+- [x] **Rust workspace split:** Separate `graywood-core` / `graywood-server` from `src-tauri`.
 - [ ] **Unified state projection & auth layer:** Centralize server-side state projection (`stripSecretState`) and auth layer (`boardgame.io` pattern, `MIT`).
 - [ ] **Versioned schema migrations:** Add versioned campaign and seed bundle schema migrations.
 - [ ] **Deferred canvas/addon overhaul:** PixiJS multi-floor/fog masking and bulk migration of remaining raw `innerHTML` addon mounts.

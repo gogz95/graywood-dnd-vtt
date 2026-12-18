@@ -66,8 +66,8 @@ export class CampaignStore {
         localStorage.getItem('vtt_setup_complete') === 'true' ||
         localStorage.getItem('hasCompletedWizard') === 'true';
       this.hasCompletedWizard = completed;
-    } catch {
-      // ignore
+    } catch (err) {
+      console.warn('[campaignStore] Failed loading localStorage campaign state:', err);
     }
   }
 
@@ -128,7 +128,8 @@ export class CampaignStore {
       if (tauri?.core?.invoke) {
         return await tauri.core.invoke<boolean>('validate_workspace', { path });
       }
-    } catch {
+    } catch (err) {
+      console.warn('[campaignStore] Workspace validation failed:', err);
       return false;
     }
     return false;
@@ -199,8 +200,8 @@ export class CampaignStore {
           localStorage.setItem('vtt_setup_complete', 'true');
           localStorage.setItem('hasCompletedWizard', 'true');
         }
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[campaignStore] Failed persisting wizard completion flag:', err);
       }
     }
   }
@@ -228,8 +229,8 @@ export class CampaignStore {
     if (typeof window !== 'undefined' && compendiumDb.campaignFlags) {
       try {
         await compendiumDb.campaignFlags.put({ key: 'hasCompletedWizard', value: false });
-      } catch {
-        // ignore
+      } catch (err) {
+        console.warn('[campaignStore] Failed resetting wizard completion flag:', err);
       }
     }
   }

@@ -1,6 +1,7 @@
 // frontend/src/plugins/soundboard/services/soundEngine.ts
 // Dependency-free Web Audio Synthesizer & Procedural Sound FX Engine
 
+import { audioEngine } from '$lib/audio/AudioEngine';
 import { safeStorageGetItem, safeStorageSetItem } from '$lib/utils/safeStorage';
 
 const VOL_STORAGE_KEY = 'vtt_addon:soundboard:volume';
@@ -13,6 +14,7 @@ export class SoundEngine {
   private masterGain: GainNode | null = null;
   private volume: number = 0.7;
   private muted: boolean = false;
+  private initializedSharedContext = false;
 
   constructor() {
     this.loadSettings();
@@ -48,32 +50,33 @@ export class SoundEngine {
       }
       this.masterGain = null;
     }
-    if (this.ctx) {
-      try {
-        if (typeof this.ctx.close === 'function') {
-          void this.ctx.close().catch(() => {});
-        }
-      } catch {
-        // ignore close errors
-      }
-      this.ctx = null;
+    if (this.initializedSharedContext) {
+      audioEngine.dispose();
+      this.initializedSharedContext = false;
     }
+    this.ctx = null;
   }
 
   private getAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
 
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (!AudioCtx) return null;
-      this.ctx = new AudioCtx();
+    const wasInitialized = audioEngine.hasActiveContext();
+    const shared = audioEngine.getSharedContext();
+    if (!shared || typeof shared.createGain !== 'function') return null;
+
+    if (!wasInitialized) {
+      this.initializedSharedContext = true;
+    }
+
+    if (this.ctx !== shared || !this.masterGain) {
+      this.ctx = shared;
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime);
       this.masterGain.connect(this.ctx.destination);
     }
 
     if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+      void audioEngine.resumeContext().catch(() => {});
     }
 
     return this.ctx;

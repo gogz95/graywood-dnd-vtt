@@ -77,8 +77,8 @@ export class MultiBusAudioEngine {
         const customTracks: SoundTrack[] = JSON.parse(tracksRaw);
         this.tracks = [...DEFAULT_TRACKS, ...customTracks];
       }
-    } catch {
-      // Fallback to defaults
+    } catch (err) {
+      console.warn('[MultiBusAudio] Failed reading persisted audio settings; using defaults:', err);
     }
   }
 
@@ -91,8 +91,8 @@ export class MultiBusAudioEngine {
       );
       const customTracks = this.tracks.filter(t => t.isCustom);
       localStorage.setItem(STORAGE_KEY_TRACKS, JSON.stringify(customTracks));
-    } catch {
-      // Ignore quota errors
+    } catch (err) {
+      console.warn('[MultiBusAudio] Failed saving audio settings to localStorage:', err);
     }
   }
 
@@ -146,7 +146,9 @@ export class MultiBusAudioEngine {
    */
   async playTrack(bus: AudioBus, url: string, broadcast = true, trackId?: string) {
     this.init();
-    unifiedAudioEngine.resumeContext().catch(() => {});
+    unifiedAudioEngine.resumeContext().catch((err) => {
+      console.warn('[MultiBusAudio] Shared AudioContext resume failed:', err);
+    });
     this.activeTrackIds[bus] = trackId || url;
 
     if (bus === 'ambient') {
@@ -235,14 +237,17 @@ export class MultiBusAudioEngine {
     if (this.mutes.master || this.mutes.sfx) return;
     const sfx = new Audio(url);
     sfx.volume = this.getEffectiveVolume('sfx');
-    sfx.play().catch(() => {});
+    sfx.play().catch((err) => {
+      console.warn('[MultiBusAudio] SFX HTMLAudioElement playback blocked:', err);
+    });
   }
 
   async playDiceClatter() {
     try {
       const { audioEngine: coreAudio } = await import('$lib/audio/AudioEngine');
       await coreAudio.triggerSfx('sfx-dice');
-    } catch {
+    } catch (err) {
+      console.warn('[MultiBusAudio] Procedural dice SFX fallback triggered:', err);
       this.playSfx('/audio/dice.wav');
     }
   }

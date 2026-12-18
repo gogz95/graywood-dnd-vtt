@@ -9,6 +9,7 @@
   // Subsystem Views
   import PartyRosterView from '../lib/components/party/PartyRosterView.svelte';
   import EncounterDashboard from '../lib/components/dm/EncounterDashboard.svelte';
+  import StorageQuotaBanner from '../lib/components/dm/StorageQuotaBanner.svelte';
   import TacticalMat from '../lib/components/canvas/TacticalMat.svelte';
   import FirstRunWizardModal from '../lib/components/modals/FirstRunWizardModal.svelte';
   import Header from '../lib/components/navigation/Header.svelte';
@@ -506,6 +507,9 @@
     <main class="flex-1 min-w-0 min-h-0 overflow-hidden flex flex-col relative bg-slate-950">
       <!-- Tactical Combat Initiative Strip (Synchronous with Combat Tracker) -->
       <InitiativeRibbon isDm={true} />
+      {#if !pluginHost.isBarebonesMode}
+        <StorageQuotaBanner />
+      {/if}
 
       <div class="flex-1 relative overflow-hidden">
         <!-- 🐉 Full-Page Bestiary View (Elevated Full-Site Tab) -->

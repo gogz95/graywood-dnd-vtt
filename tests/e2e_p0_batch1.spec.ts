@@ -105,7 +105,10 @@ test.describe('P0 Repair Batch 1: F9 Curtain, Sidebar Plugin Tabs, Toolbar & Cor
     await expect(loreSearch).toBeHidden();
   });
 
-  test('3. Sidebar plugin tabs map icons cleanly and stay open when clicked', async ({ page }) => {
+  test('3. Sidebar plugin tabs map icons cleanly and stay open with real controls when clicked', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
 
@@ -130,13 +133,16 @@ test.describe('P0 Repair Batch 1: F9 Curtain, Sidebar Plugin Tabs, Toolbar & Cor
     await page.waitForTimeout(350);
     await expect(mountedPanel).toBeVisible();
     await expect(mountedPanel).toContainText('Calendar & Time');
+    expect(await mountedPanel.locator('button').count()).toBeGreaterThan(0);
 
-    // Switch to Audio & SFX sidebar plugin tab and verify it also stays open
+    // Switch to Audio & SFX sidebar plugin tab and verify interactive controls mount
     const audioBtn = pluginNavButtons.filter({ hasText: /Audio & SFX/i }).first();
     await expect(audioBtn).toBeVisible();
     await audioBtn.click();
     await expect(mountedPanel).toBeVisible();
     await expect(mountedPanel).toContainText('Audio & SFX');
+    expect(await mountedPanel.locator('button').count()).toBeGreaterThan(0);
+    expect(pageErrors).toEqual([]);
   });
 
   test('4. ?mode=barebones isolation preserves zero addon nodes and zero hotbar', async ({ page }) => {

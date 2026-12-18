@@ -48,7 +48,7 @@ jobs:
       - name: Rust Cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: "src-tauri -> target"
+          workspaces: "."
 
       - name: Setup Node.js LTS
         uses: actions/setup-node@v5
@@ -69,16 +69,31 @@ jobs:
 
       - name: Rust Code Formatting Check
         run: |
-          cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+          cargo fmt --all -- --check
 
       - name: Rust Check & Clippy Analysis
         run: |
-          cargo check --manifest-path src-tauri/Cargo.toml --all-targets
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+          cargo check --workspace --all-targets
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Run Rust Automated Test Suite
         run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --verbose
+          cargo test --workspace --verbose
+
+      - name: Build Headless Server Binary (ubuntu-latest)
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          cargo build -p graywood-server --bin graywood_server
+
+      - name: Upload Dual-Process Smoke Artifacts (ubuntu-latest)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: graywood-smoke-linux
+          path: |
+            target/debug/graywood_server
+            frontend/dist
+          retention-days: 1
 
   e2e:
     name: Playwright Non-Theatre E2E (ubuntu-latest)
@@ -106,3 +121,30 @@ jobs:
       - name: Run Non-Theatre Playwright Suite
         run: |
           npm run test:e2e:ci
+
+      - name: Download Dual-Process Smoke Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: graywood-smoke-linux
+
+      - name: Run Live Dual-Process Server + Chromium Smoke
+        run: |
+          chmod +x target/debug/graywood_server
+          SMOKE_TMP="$(mktemp -d)"
+          export GRAYWOOD_HOST="127.0.0.1:4242"
+          export GRAYWOOD_DB_PATH="$SMOKE_TMP/campaign.db"
+          export GRAYWOOD_ASSETS_DIR="$PWD/frontend/dist"
+          export GRAYWOOD_CAMPAIGN_DIR="$SMOKE_TMP/campaign"
+          export GRAYWOOD_SECRET_KEY="ci-smoke-ephemeral-secret"
+          mkdir -p "$GRAYWOOD_CAMPAIGN_DIR"
+          ./target/debug/graywood_server &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true; rm -rf "$SMOKE_TMP"' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:4242/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4242/api/health
+          GRAYWOOD_LIVE_SERVER_URL=http://127.0.0.1:4242 npm run test:e2e:smoke

@@ -36,7 +36,7 @@ let workerInitFailed = false;
 let seq = 0;
 
 function workerSupported(): boolean {
-  return typeof window !== 'undefined' && typeof window.Worker !== 'undefined';
+  return typeof globalThis !== 'undefined' && typeof globalThis.Worker === 'function';
 }
 
 /**
@@ -69,6 +69,7 @@ export function terminatePreClassifyWorker(): void {
     // ignore teardown races
   }
   worker = null;
+  workerInitFailed = false;
 }
 
 function readAsArrayBuffer(file: File | Blob): Promise<ArrayBuffer> {
@@ -127,7 +128,7 @@ export function preClassifyWithWorker(
       active.removeEventListener('message', onMessage);
       active.removeEventListener('error', onError);
       signal?.removeEventListener('abort', onAbort);
-      window.clearTimeout(timer);
+      globalThis.clearTimeout(timer);
     };
     const settleResolve = (value: PreClassifySuccess) => {
       if (settled) return;
@@ -142,7 +143,7 @@ export function preClassifyWithWorker(
       reject(err);
     };
 
-    const timer = window.setTimeout(() => {
+    const timer = globalThis.setTimeout(() => {
       settleReject(new Error(`Pre-classification timed out for ${fileName}`));
     }, timeoutMs);
 
@@ -156,7 +157,9 @@ export function preClassifyWithWorker(
 
       if (
         data.type === 'PROGRESS' &&
-        (data.taskId ? data.taskId === taskId : 'fileName' in data && data.fileName === fileName)
+        (data.taskId !== undefined
+          ? data.taskId === taskId
+          : 'fileName' in data && data.fileName === fileName)
       ) {
         onProgress?.(data.progressPercent ?? 0, data.currentStep ?? 'Pre-classifying…');
         return;
@@ -164,7 +167,7 @@ export function preClassifyWithWorker(
 
       if (data.type === 'COMPLETE') {
         const match = data.results?.find((r) =>
-          r.taskId ? r.taskId === taskId : r.fileName === fileName
+          r.taskId !== undefined ? r.taskId === taskId : r.fileName === fileName
         );
         if (match) {
           settleResolve({
@@ -177,7 +180,7 @@ export function preClassifyWithWorker(
           return;
         }
         const artifact = data.unparsedArtifacts?.find((a) =>
-          a.taskId ? a.taskId === taskId : a.fileName === fileName
+          a.taskId !== undefined ? a.taskId === taskId : a.fileName === fileName
         );
         if (artifact) {
           settleReject(new Error(artifact.error || `Worker could not parse ${fileName}`));

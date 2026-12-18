@@ -10,7 +10,7 @@ export interface IngestionWorkerTask {
 
 export interface IngestionProgressEvent {
   type: 'PROGRESS';
-  taskId?: string;
+  taskId: string;
   fileName: string;
   progressPercent: number;
   currentStep: string;
@@ -19,14 +19,14 @@ export interface IngestionProgressEvent {
 export interface IngestionCompleteEvent {
   type: 'COMPLETE';
   results: Array<{
-    taskId?: string;
+    taskId: string;
     fileName: string;
     detectedFormat: string;
     chunksCount: number;
     entitiesCount: number;
   }>;
   unparsedArtifacts: Array<{
-    taskId?: string;
+    taskId: string;
     fileName: string;
     rawFragment: string;
     error: string;

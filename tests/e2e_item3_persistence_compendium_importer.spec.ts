@@ -119,6 +119,7 @@ test.describe('Roadmap Item 3: Compendium Routing, Battlemat Persistence, Map Im
 
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('canvas').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.getByRole('button', { name: 'Reveal All' })).toBeVisible();
 
     const persisted = await page.evaluate(() => {
       const raw = localStorage.getItem('vtt_battlemat_state');
@@ -128,6 +129,17 @@ test.describe('Roadmap Item 3: Compendium Routing, Battlemat Persistence, Map Im
     expect(persisted?.gridSize).toBe(72);
     expect(persisted?.tokens?.[0]?.name).toBe('Vesper');
     expect(persisted?.fogExplored).toEqual(['4,5']);
+
+    // Perform a live UI mutation after reload and verify it persists across another reload
+    await page.getByRole('button', { name: 'Reveal All' }).click();
+    await expect(page.getByRole('button', { name: 'Undo Battlemat Action' })).toBeEnabled();
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 10000 });
+    const persistedAfterMutation = await page.evaluate(() => {
+      const raw = localStorage.getItem('vtt_battlemat_state');
+      return raw ? JSON.parse(raw) : null;
+    });
+    expect(persistedAfterMutation?.fogExplored?.length ?? 0).toBeGreaterThan(100);
     expect(pageErrors).toEqual([]);
   });
 
@@ -170,6 +182,10 @@ test.describe('Roadmap Item 3: Compendium Routing, Battlemat Persistence, Map Im
     await expect
       .poll(() => page.evaluate(() => localStorage.getItem('vtt_active_battlemap_id')))
       .toMatch(/^scene_uvtt_/);
+
+    await expect(
+      page.locator('#workstation-active-map-select option', { hasText: 'Sunken Crypt UVTT' })
+    ).toHaveCount(1, { timeout: 10000 });
 
     const dbCheck = await page.evaluate(async () => {
       const req = indexedDB.open('VttMapsDatabase');

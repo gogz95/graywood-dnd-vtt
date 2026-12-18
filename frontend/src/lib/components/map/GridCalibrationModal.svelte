@@ -1,6 +1,12 @@
 <!-- src/lib/components/map/GridCalibrationModal.svelte -->
 <script lang="ts">
-  import { computeGridCalibration, type GridConfig } from '../../services/gridCalibration';
+  import {
+    computeGridCalibration,
+    loadGridCalibration,
+    saveGridCalibration,
+    type GridConfig,
+  } from '../../services/gridCalibration';
+  import { broadcastBattlematUpdate } from '../../services/battlematSyncBridge';
   import { canvasStore } from '../../../stores/canvasStore.svelte';
 
   let {
@@ -11,10 +17,13 @@
     onApply: (config: GridConfig) => void;
   } = $props();
 
+  const savedCal = loadGridCalibration();
   let p1 = $state({ x: 0, y: 0 });
   let p2 = $state({ x: 180, y: 180 });
   let unitsWide = $state(3);
   let unitsHigh = $state(3);
+  let physicalPpi = $state(savedCal?.physicalPpi ?? 96);
+  let feetPerSquare = $state(savedCal?.feetPerSquare ?? 5);
   let pickStep = $state<1 | 2>(1);
 
   const previewWidth = 320;
@@ -60,13 +69,27 @@
   }
 
   function handleSave() {
-    const config = computeGridCalibration({
+    const rawConfig = computeGridCalibration({
       p1,
       p2,
       gridUnitsWide: Math.max(1, unitsWide),
       gridUnitsHigh: Math.max(1, unitsHigh),
     });
+    const config = saveGridCalibration({
+      ...rawConfig,
+      physicalPpi,
+      feetPerSquare,
+    });
     canvasStore.setGridSize(config.pixelsPerSquare);
+    broadcastBattlematUpdate({
+      type: 'GRID_UPDATE',
+      gridSize: config.pixelsPerSquare,
+      gridColor: canvasStore.gridColor || '#6366f1',
+      offsetX: config.offsetX,
+      offsetY: config.offsetY,
+      physicalPpi: config.physicalPpi,
+      feetPerSquare: config.feetPerSquare,
+    });
     onApply(config);
     isOpen = false;
   }
@@ -207,6 +230,26 @@
             type="number"
             bind:value={unitsHigh}
             min="1"
+            class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
+          />
+        </label>
+        <label class="space-y-1 block">
+          <span class="text-slate-400 text-[10px] font-semibold block">Physical Display PPI (1&quot; Scale)</span>
+          <input
+            type="number"
+            bind:value={physicalPpi}
+            min="20"
+            max="400"
+            class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
+          />
+        </label>
+        <label class="space-y-1 block">
+          <span class="text-slate-400 text-[10px] font-semibold block">Feet Per Square</span>
+          <input
+            type="number"
+            bind:value={feetPerSquare}
+            min="1"
+            max="100"
             class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-slate-100"
           />
         </label>

@@ -9,6 +9,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
+use tauri::{Emitter, Manager};
 use tokio::sync::{broadcast, Mutex};
 
 /// IPC command to launch or focus the borderless secondary projector window.
@@ -206,12 +207,6 @@ pub async fn open_file_dialog(app: tauri::AppHandle) -> Result<String, String> {
     }
 }
 
-fn debug_timestamp() -> String {
-    let now = SystemTime::now();
-    let duration = now.duration_since(UNIX_EPOCH).unwrap_or_default();
-    format!("{}.{:03}s", duration.as_secs(), duration.subsec_millis())
-}
-
 /// IPC command to open a native OS directory dialog for selecting folders.
 ///
 /// Uses async `rfd::AsyncFileDialog` without blocking the Tokio/Tauri event loop.
@@ -323,231 +318,18 @@ pub fn get_lan_ip_cmd() -> String {
     }
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct IngestScanEntry {
-    pub name: String,
-    pub relative_path: String,
-    pub full_path: String,
-    pub category: String, // "source" | "image" | "audio" | "video"
-    pub extension: String,
-    pub size_bytes: u64,
-    pub mime_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub width: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub height: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub grid_size: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub content: Option<String>,
-}
+pub use crate::ingestion::{
+    classify_ingest_file, IngestScanEntry, IngestScanResult, SaveMapVectorRequest,
+    WallColliderPayload,
+};
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct IngestScanResult {
-    pub root_path: String,
-    pub total_files: usize,
-    pub total_bytes: u64,
-    pub entries: Vec<IngestScanEntry>,
-}
-
-fn extract_dimensions_and_content(
-    path: &Path,
-    ext: &str,
-) -> (Option<u32>, Option<u32>, Option<u32>, Option<String>) {
-    use std::io::Read;
-
-    match ext {
-        "png" => {
-            if let Ok(mut f) = std::fs::File::open(path) {
-                let mut buf = [0u8; 32];
-                if let Ok(n) = f.read(&mut buf) {
-                    if n >= 24 && &buf[0..8] == b"\x89PNG\r\n\x1a\n" {
-                        let w = u32::from_be_bytes([buf[16], buf[17], buf[18], buf[19]]);
-                        let h = u32::from_be_bytes([buf[20], buf[21], buf[22], buf[23]]);
-                        return (Some(w), Some(h), None, None);
-                    }
-                }
-            }
-            (None, None, None, None)
-        }
-        "jpg" | "jpeg" => {
-            if let Ok(mut f) = std::fs::File::open(path) {
-                let mut buf = vec![0u8; 65536];
-                if let Ok(n) = f.read(&mut buf) {
-                    let buf = &buf[..n];
-                    if buf.len() > 4 && buf[0] == 0xFF && buf[1] == 0xD8 {
-                        let mut i = 2;
-                        while i + 9 < buf.len() {
-                            if buf[i] != 0xFF {
-                                i += 1;
-                                continue;
-                            }
-                            let marker = buf[i + 1];
-                            if marker == 0xC0 || marker == 0xC1 || marker == 0xC2 {
-                                let h = u16::from_be_bytes([buf[i + 5], buf[i + 6]]) as u32;
-                                let w = u16::from_be_bytes([buf[i + 7], buf[i + 8]]) as u32;
-                                return (Some(w), Some(h), None, None);
-                            }
-                            if marker == 0xD9 || marker == 0xDA {
-                                break;
-                            }
-                            if i + 4 > buf.len() {
-                                break;
-                            }
-                            let len = u16::from_be_bytes([buf[i + 2], buf[i + 3]]) as usize;
-                            i += 2 + len;
-                        }
-                    }
-                }
-            }
-            (None, None, None, None)
-        }
-        "webp" => {
-            if let Ok(mut f) = std::fs::File::open(path) {
-                let mut buf = [0u8; 64];
-                if let Ok(n) = f.read(&mut buf) {
-                    let buf = &buf[..n];
-                    if buf.len() >= 30 && &buf[0..4] == b"RIFF" && &buf[8..12] == b"WEBP" {
-                        if &buf[12..16] == b"VP8X" && buf.len() >= 30 {
-                            let w = 1
-                                + (buf[24] as u32
-                                    | ((buf[25] as u32) << 8)
-                                    | ((buf[26] as u32) << 16));
-                            let h = 1
-                                + (buf[27] as u32
-                                    | ((buf[28] as u32) << 8)
-                                    | ((buf[29] as u32) << 16));
-                            return (Some(w), Some(h), None, None);
-                        } else if &buf[12..16] == b"VP8 " && buf.len() >= 30 {
-                            let w = (u16::from_le_bytes([buf[26], buf[27]]) & 0x3FFF) as u32;
-                            let h = (u16::from_le_bytes([buf[28], buf[29]]) & 0x3FFF) as u32;
-                            return (Some(w), Some(h), None, None);
-                        } else if &buf[12..16] == b"VP8L" && buf.len() >= 25 {
-                            let b0 = buf[21] as u32;
-                            let b1 = buf[22] as u32;
-                            let b2 = buf[23] as u32;
-                            let b3 = buf[24] as u32;
-                            let w = 1 + (((b1 & 0x3F) << 8) | b0);
-                            let h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6));
-                            return (Some(w), Some(h), None, None);
-                        }
-                    }
-                }
-            }
-            (None, None, None, None)
-        }
-        "dd2vtt" | "uvtt" => {
-            if let Ok(meta) = std::fs::metadata(path) {
-                if meta.len() <= 10 * 1024 * 1024 {
-                    if let Ok(text) = std::fs::read_to_string(path) {
-                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) {
-                            let ppg = val
-                                .pointer("/resolution/pixels_per_grid")
-                                .and_then(|v| v.as_u64())
-                                .map(|p| p as u32);
-                            let gx = val
-                                .pointer("/resolution/map_size/x")
-                                .and_then(|v| v.as_f64());
-                            let gy = val
-                                .pointer("/resolution/map_size/y")
-                                .and_then(|v| v.as_f64());
-                            let (w, h) = match (gx, gy, ppg) {
-                                (Some(x), Some(y), Some(p)) => (
-                                    Some((x * p as f64).round() as u32),
-                                    Some((y * p as f64).round() as u32),
-                                ),
-                                (Some(x), Some(y), None) => {
-                                    (Some(x.round() as u32), Some(y.round() as u32))
-                                }
-                                _ => (None, None),
-                            };
-                            return (w, h, ppg, Some(text));
-                        }
-                        return (None, None, None, Some(text));
-                    }
-                }
-            }
-            (None, None, None, None)
-        }
-        "md" | "txt" | "json" | "ds" => {
-            if let Ok(meta) = std::fs::metadata(path) {
-                if meta.len() <= 5 * 1024 * 1024 {
-                    if let Ok(text) = std::fs::read_to_string(path) {
-                        return (None, None, None, Some(text));
-                    }
-                }
-            }
-            (None, None, None, None)
-        }
-        _ => (None, None, None, None),
-    }
-}
-
-/// Categorizes a file path using folder topology or extension/MIME inspection.
-pub fn classify_ingest_file(rel_path: &Path, ext: &str, mime: &str) -> String {
-    let rel_str = rel_path.to_string_lossy().to_lowercase();
-
-    // Check directory topology first
-    if rel_str.contains("source material")
-        || rel_str.contains("sources")
-        || rel_str.contains("source")
-    {
-        return "source".to_string();
-    }
-    if rel_str.contains("image") || rel_str.contains("maps") || rel_str.contains("tokens") {
-        return "image".to_string();
-    }
-    if rel_str.contains("audio") || rel_str.contains("sounds") || rel_str.contains("music") {
-        return "audio".to_string();
-    }
-    if rel_str.contains("video") || rel_str.contains("videos") {
-        return "video".to_string();
-    }
-
-    // Fall back to extension inspection
-    match ext {
-        "md" | "txt" | "json" | "jsonl" | "csv" | "tsv" | "zip" | "ds" | "pdf" => {
-            "source".to_string()
-        }
-        "png" | "jpg" | "jpeg" | "webp" | "dd2vtt" | "uvtt" | "geojson" => "image".to_string(),
-        "ogg" | "mp3" | "wav" | "flac" | "m4a" => "audio".to_string(),
-        "mp4" | "webm" => "video".to_string(),
-        _ => {
-            if mime.starts_with("video/") {
-                "video".to_string()
-            } else if mime.starts_with("audio/") {
-                "audio".to_string()
-            } else if mime.starts_with("image/") {
-                "image".to_string()
-            } else {
-                "source".to_string()
-            }
-        }
-    }
-}
-
-/// Recursively scans an Ingest directory or selected folder without blocking the UI thread.
-///
-/// Runs on Tokio's blocking thread pool (`spawn_blocking`) with bounded WalkDir
-/// traversal (`follow_links(false)`, `max_depth(15)`), eliminating synchronous
-/// event loop stalls and symlink recursion loops.
 #[tauri::command]
 pub async fn scan_ingest_directory(
     target_path: Option<String>,
 ) -> Result<IngestScanResult, String> {
-    let now_ts = debug_timestamp();
-    eprintln!(
-        "[INGEST-DEBUG] [{}] Phase 1: Ingestion scan command started with target: {:?}",
-        now_ts, target_path
-    );
-
     let folder_path = match target_path {
         Some(ref p) if !p.trim().is_empty() => PathBuf::from(p.trim()),
         _ => {
-            eprintln!(
-                "[INGEST-DEBUG] [{}] Phase 1: No target path provided, launching native folder picker...",
-                debug_timestamp()
-            );
             let handle = rfd::AsyncFileDialog::new()
                 .set_title("Select Folder to Ingest (or Ingest/ Root)")
                 .pick_folder()
@@ -555,10 +337,6 @@ pub async fn scan_ingest_directory(
             match handle {
                 Some(h) => h.path().to_path_buf(),
                 None => {
-                    eprintln!(
-                        "[INGEST-DEBUG] [{}] Phase 1: User cancelled folder picker",
-                        debug_timestamp()
-                    );
                     return Ok(IngestScanResult {
                         root_path: String::new(),
                         total_files: 0,
@@ -570,145 +348,7 @@ pub async fn scan_ingest_directory(
         }
     };
 
-    if !folder_path.exists() {
-        let err_msg = format!("Directory does not exist: {:?}", folder_path);
-        eprintln!(
-            "[INGEST-DEBUG] [{}] Phase 1 Error: {}",
-            debug_timestamp(),
-            err_msg
-        );
-        return Err(err_msg);
-    }
-
-    let scan_root = folder_path.clone();
-    eprintln!(
-        "[INGEST-DEBUG] [{}] Phase 2: Scan root resolved and verified: {:?}. Offloading to spawn_blocking...",
-        debug_timestamp(),
-        scan_root
-    );
-
-    let result = tokio::task::spawn_blocking(move || {
-        let start_time = std::time::Instant::now();
-        eprintln!(
-            "[INGEST-DEBUG] [{}] Phase 3: Directory crawl started on blocking thread pool for {:?}",
-            debug_timestamp(),
-            scan_root
-        );
-
-        let mut entries = Vec::new();
-        let mut total_bytes: u64 = 0;
-        let mut crawled_count: usize = 0;
-
-        let walker = walkdir::WalkDir::new(&scan_root)
-            .follow_links(false)
-            .max_depth(15)
-            .into_iter()
-            .filter_entry(|e| {
-                let name = e.file_name().to_string_lossy();
-                !workspace_manager::should_skip_crawler_dir(&name)
-            });
-
-        for entry in walker.filter_map(|e| e.ok()) {
-            if entry.file_type().is_file() {
-                let path = entry.path();
-                let ext = path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or("")
-                    .to_lowercase();
-
-                if !workspace_manager::is_allowed_crawler_file(path, &ext) {
-                    continue;
-                }
-
-                crawled_count += 1;
-                let file_name = entry.file_name().to_string_lossy().to_string();
-
-                let metadata = entry.metadata().ok();
-                let size_bytes = metadata.map(|m| m.len()).unwrap_or(0);
-                let mime = mime_guess::from_path(path)
-                    .first_or_octet_stream()
-                    .to_string();
-
-                let rel_path = path
-                    .strip_prefix(&scan_root)
-                    .unwrap_or(path)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-
-                let category = classify_ingest_file(Path::new(&rel_path), &ext, &mime);
-                let (width, height, grid_size, content) =
-                    extract_dimensions_and_content(path, &ext);
-
-                total_bytes += size_bytes;
-                entries.push(IngestScanEntry {
-                    name: file_name,
-                    relative_path: rel_path.clone(),
-                    full_path: path.to_string_lossy().to_string(),
-                    category,
-                    extension: ext,
-                    size_bytes,
-                    mime_type: mime,
-                    width,
-                    height,
-                    grid_size,
-                    content,
-                });
-
-                if crawled_count.is_multiple_of(100) {
-                    eprintln!(
-                        "[INGEST-DEBUG] [{}] Phase 3: Crawled {} files so far (latest: {})",
-                        debug_timestamp(),
-                        crawled_count,
-                        rel_path
-                    );
-                }
-            }
-        }
-
-        eprintln!(
-            "[INGEST-DEBUG] [{}] Phase 4: Crawl finished in {:?}. Total files: {}, Total size: {} bytes",
-            debug_timestamp(),
-            start_time.elapsed(),
-            entries.len(),
-            total_bytes
-        );
-
-        IngestScanResult {
-            root_path: scan_root.to_string_lossy().to_string(),
-            total_files: entries.len(),
-            total_bytes,
-            entries,
-        }
-    })
-    .await
-    .map_err(|e| format!("Ingestion task panicked or failed: {}", e))?;
-
-    eprintln!(
-        "[INGEST-DEBUG] [{}] Phase 4: Returning {} scan entries to caller",
-        debug_timestamp(),
-        result.total_files
-    );
-    Ok(result)
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct WallColliderPayload {
-    pub id: String,
-    pub x1: f64,
-    pub y1: f64,
-    pub x2: f64,
-    pub y2: f64,
-    pub blocks_light: Option<bool>,
-    pub blocks_movement: Option<bool>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
-pub struct SaveMapVectorRequest {
-    pub map_id: String,
-    pub name: String,
-    pub grid_size: u32,
-    pub walls: Vec<WallColliderPayload>,
+    crate::ingestion::scan_ingest_path_core(&folder_path).await
 }
 
 #[tauri::command]
@@ -782,14 +422,16 @@ pub async fn search_campaign_fts(
     let conn = state.db.lock().await;
 
     // Ensure virtual table exists if database was already initialized
-    let _ = conn.execute_batch(
+    if let Err(e) = conn.execute_batch(
         "CREATE VIRTUAL TABLE IF NOT EXISTS campaign_fts USING fts5(
             title,
             content,
             category,
             entity_id UNINDEXED
         );",
-    );
+    ) {
+        eprintln!("[commands] Failed to ensure campaign_fts table: {}", e);
+    }
 
     // Build FTS5 token prefix query
     let words: Vec<String> = raw_q
@@ -907,10 +549,17 @@ pub fn transpile_roll20_page_cmd(json_content: String) -> Result<TranspiledRoll2
 
 use crate::server::AppState;
 use crate::services::workspace_manager::{
-    self, get_persisted_workspace_path, get_workspace_metadata, initialize_workspace as init_ws,
-    persist_last_workspace_path, set_active_workspace_path, validate_workspace as val_ws,
+    self, get_persisted_workspace_path_in_dir, get_workspace_metadata,
+    initialize_workspace as init_ws, persist_last_workspace_path_in_dir, set_active_workspace_path,
+    validate_workspace as val_ws,
 };
 pub use crate::services::workspace_manager::{WorkspaceConfig, WorkspaceMetadata};
+
+fn desktop_config_dir(app: &tauri::AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+}
 
 #[tauri::command]
 pub async fn set_active_workspace(
@@ -922,7 +571,7 @@ pub async fn set_active_workspace(
     let config = init_ws(&root)?;
     set_active_workspace_path(Some(root.clone()));
     *state.campaign_dir.write().await = Some(root.clone());
-    persist_last_workspace_path(&app, &root)?;
+    persist_last_workspace_path_in_dir(&desktop_config_dir(&app), &root)?;
     Ok(config)
 }
 
@@ -943,7 +592,7 @@ pub async fn get_active_workspace(
         }
     }
 
-    if let Some(persisted_root) = get_persisted_workspace_path(&app) {
+    if let Some(persisted_root) = get_persisted_workspace_path_in_dir(&desktop_config_dir(&app)) {
         if val_ws(&persisted_root).unwrap_or(false) {
             set_active_workspace_path(Some(persisted_root.clone()));
             *state.campaign_dir.write().await = Some(persisted_root.clone());
@@ -990,7 +639,10 @@ pub async fn compile_sourcebook_pdf(
         }
     };
 
-    compile_sourcebook_streaming(app, &workspace_root, &file_rel_path).await
+    compile_sourcebook_streaming(&workspace_root, &file_rel_path, |ev| {
+        let _ = app.emit("compiler-progress", ev);
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1029,7 +681,10 @@ pub async fn ingest_pdf(
         }
     };
 
-    let compile_result = compile_sourcebook_streaming(app, &workspace_root, &file_rel_path).await?;
+    let compile_result = compile_sourcebook_streaming(&workspace_root, &file_rel_path, |ev| {
+        let _ = app.emit("compiler-progress", ev);
+    })
+    .await?;
     let tables =
         crate::services::table_extractor::extract_tables_from_pdf(&workspace_root, &file_rel_path)?;
 
@@ -1142,11 +797,13 @@ pub async fn extract_tables_from_sourcebook_cmd(
                 let prov_json = serde_json::to_string(&t.provenance).unwrap_or_default();
                 let entries_json = serde_json::to_string(&t.entries).unwrap_or_default();
 
-                let _ = conn.execute(
+                if let Err(e) = conn.execute(
                     "INSERT OR REPLACE INTO rollable_tables (id, name, formula, provenance, entries)
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                     params![t.id, t.name, t.formula, prov_json, entries_json],
-                );
+                ) {
+                    eprintln!("[commands] Failed to persist rollable table '{}': {}", t.id, e);
+                }
             }
         }
     }
@@ -1300,11 +957,16 @@ pub async fn seed_compendium_baseline(
         let prov_str = serde_json::to_string(&provenance).unwrap_or_default();
         let data_str = serde_json::to_string(&data).unwrap_or_default();
 
-        let _ = conn.execute(
+        if let Err(e) = conn.execute(
             "INSERT OR REPLACE INTO entities (id, type, name, is_activated, provenance, data)
              VALUES (?1, ?2, ?3, 1, ?4, ?5)",
             params![bp.id, bp.category, bp.name, prov_str, data_str],
-        );
+        ) {
+            eprintln!(
+                "[commands] Failed to seed blueprint entity '{}': {}",
+                bp.id, e
+            );
+        }
 
         match bp.category {
             "monster" => monsters_count += 1,
@@ -1366,12 +1028,14 @@ pub async fn sync_party_rest_recovery(
                     let data_str = serde_json::to_string(&data).unwrap_or_default();
                     let prov_str = serde_json::to_string(&prov).unwrap_or_default();
 
-                    let _ = conn.execute(
+                    if let Err(e) = conn.execute(
                         "INSERT INTO entities (id, type, name, is_activated, provenance, data)
                          VALUES (?1, ?2, ?3, 1, ?4, ?5)
                          ON CONFLICT(id) DO UPDATE SET data = ?5",
                         params![id, actor_type, name, prov_str, data_str],
-                    );
+                    ) {
+                        eprintln!("[commands] Failed to sync rested entity '{}': {}", id, e);
+                    }
                 }
             }
         }
@@ -1402,14 +1066,19 @@ pub async fn sync_party_rest_recovery(
 
                 if let Some(hp) = current_hp {
                     if let Some(hd) = hd_current {
-                        let _ = conn.execute(
+                        if let Err(e) = conn.execute(
                             "UPDATE characters SET current_hp = ?1, hit_dice_current = ?2 WHERE id = ?3",
                             params![hp, hd, id],
-                        );
-                    } else {
-                        let _ = conn.execute(
-                            "UPDATE characters SET current_hp = ?1 WHERE id = ?2",
-                            params![hp, id],
+                        ) {
+                            eprintln!("[commands] Failed to update character '{}' HP/hit dice after rest: {}", id, e);
+                        }
+                    } else if let Err(e) = conn.execute(
+                        "UPDATE characters SET current_hp = ?1 WHERE id = ?2",
+                        params![hp, id],
+                    ) {
+                        eprintln!(
+                            "[commands] Failed to update character '{}' HP after rest: {}",
+                            id, e
                         );
                     }
 

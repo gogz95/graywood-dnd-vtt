@@ -97,6 +97,27 @@ test.describe('Roadmap Item 5: Reference-Backed Upgrades', () => {
     await pairingDialog.getByRole('button', { name: 'Done' }).click();
     await expect(pairingDialog).toBeHidden();
 
+    // Reopen Connect Phones modal and confirm PIN persisted in UI
+    await page.getByRole('button', { name: /Connect Phones/i }).click();
+    await expect(pairingDialog).toBeVisible();
+    await expect(pairingDialog.getByTestId('active-table-pin')).toHaveText('7391');
+    await pairingDialog.getByRole('button', { name: 'Done' }).click();
+    await expect(pairingDialog).toBeHidden();
+
+    // Verify fog mutation survives a full page reload
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const skipAfterReload = page.locator('[role="dialog"] button', { hasText: /Skip/i }).first();
+    if (await skipAfterReload.isVisible()) {
+      await skipAfterReload.click();
+    }
+    const persistedAfterReload = await page.evaluate(() => {
+      const raw = localStorage.getItem('vtt_battlemat_state');
+      const parsed = raw ? JSON.parse(raw) : {};
+      const data = parsed?.data ?? parsed;
+      return Array.isArray(data?.fogExplored) ? data.fogExplored.length : 0;
+    });
+    expect(persistedAfterReload).toBe(afterRevealCount);
+
     // 4. combat-automation Short/Long Rest slot interactive trigger
     const restBtn = page.locator('#rest-trigger-btn');
     await expect(restBtn).toBeVisible();
@@ -125,7 +146,7 @@ test.describe('Roadmap Item 5: Reference-Backed Upgrades', () => {
 
     const addonChunks = fetchedUrls.filter(
       (u) =>
-        (u.includes('/src/plugins/') && !u.includes('/src/plugins/viewports/')) ||
+        u.includes('/src/plugins/') ||
         u.includes('/addons/') ||
         u.includes('combat-automation') ||
         u.includes('ai-copilot')

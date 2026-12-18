@@ -26,6 +26,7 @@
     sprite: Sprite;
     maskGraphics: Graphics;
     texture: any;
+    imageUrl: string;
     currentAlpha: number;
     targetAlpha: number;
     isOccluded: boolean;
@@ -33,6 +34,7 @@
 
   const tileInstances = new Map<string, TileInstance>();
   let tickerBound = false;
+  let lastMapUrl = $state<string>(canvasStore.mapImageUrl);
 
   // Selected tile for DM configuration
   let selectedTileId = $state<string | null>(null);
@@ -67,6 +69,16 @@
       inst.maskGraphics.destroy(true);
       inst.texture.destroy(true);
       inst.sprite.destroy({ children: true, texture: true, textureSource: true });
+      if (inst.imageUrl) {
+        if (inst.imageUrl.startsWith('blob:')) {
+          try {
+            URL.revokeObjectURL(inst.imageUrl);
+          } catch {
+            // ignore revoke failure
+          }
+        }
+        Assets.unload(inst.imageUrl).catch(() => {});
+      }
     } catch (err) {
       console.warn('OverheadLayer: Error destroying tile instance:', err);
     }
@@ -124,6 +136,7 @@
             sprite,
             maskGraphics,
             texture,
+            imageUrl: tile.imageUrl,
             currentAlpha: 1.0,
             targetAlpha: 1.0,
             isOccluded: false,
@@ -227,6 +240,11 @@
 
   $effect(() => {
     const _ = canvasStore.overheadTiles;
+    const currentUrl = canvasStore.mapImageUrl;
+    if (currentUrl !== lastMapUrl) {
+      lastMapUrl = currentUrl;
+      purgeAllTiles();
+    }
     if (container) {
       syncTiles();
     }

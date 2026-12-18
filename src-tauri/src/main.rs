@@ -60,7 +60,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     };
 
     let secret_key = b"graywood_vtt_dm_workstation_secret_key_9876543210".to_vec();
-    let app_state = AppState::new(conn, secret_key, assets_dir);
+    let app_state = AppState::new(conn, secret_key, assets_dir).with_directory_picker(
+        std::sync::Arc::new(|| {
+            Box::pin(async {
+                rfd::AsyncFileDialog::new()
+                    .set_title("Select Campaign Vault / Lore Directory")
+                    .pick_folder()
+                    .await
+                    .map(|h| h.path().to_path_buf())
+            })
+        }),
+    );
 
     // 1. Run Axum server in a background task so it doesn't block the GUI
     let server_state = app_state.clone();

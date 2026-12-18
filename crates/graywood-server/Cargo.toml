@@ -1,0 +1,14 @@
+[package]
+name = "graywood-server"
+version.workspace = true
+edition.workspace = true
+description = "Graywood VTT headless Axum HTTP/WebSocket server binary"
+
+[[bin]]
+name = "graywood_server"
+path = "src/main.rs"
+
+[dependencies]
+graywood-core = { path = "../graywood-core" }
+tokio = { workspace = true }
+sha2 = { workspace = true }

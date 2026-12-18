@@ -39,8 +39,8 @@ class UiThemeStore {
       }
 
       this.applyDOMUpdates();
-    } catch {
-      // Fall back to default state
+    } catch (err) {
+      console.warn('[uiTheme] Failed reading persisted theme settings; using defaults:', err);
     }
   }
 
@@ -49,8 +49,8 @@ class UiThemeStore {
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem('vtt_theme', mode);
-      } catch {
-        // Storage quota or restriction
+      } catch (err) {
+        console.warn('[uiTheme] Failed persisting vtt_theme:', err);
       }
       this.applyDOMUpdates();
     }
@@ -62,8 +62,8 @@ class UiThemeStore {
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem('vtt_ui_scaling', clamped.toString());
-      } catch {
-        // Storage quota or restriction
+      } catch (err) {
+        console.warn('[uiTheme] Failed persisting vtt_ui_scaling:', err);
       }
       this.applyDOMUpdates();
     }
@@ -74,8 +74,8 @@ class UiThemeStore {
     if (typeof window !== 'undefined') {
       try {
         localStorage.setItem('vtt_display_mode', mode);
-      } catch {
-        // Storage quota or restriction
+      } catch (err) {
+        console.warn('[uiTheme] Failed persisting vtt_display_mode:', err);
       }
     }
   }

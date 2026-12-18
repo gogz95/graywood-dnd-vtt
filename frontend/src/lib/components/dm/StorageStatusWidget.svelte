@@ -3,12 +3,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import {
+    evaluateStorageHealth,
     getStorageBreakdown,
     optimizeStorage,
+    requestPersistentStorage,
     type StorageBreakdownResult,
+    type StoragePersistenceStatus,
   } from '../../services/storageMonitor';
 
   let breakdown = $state<StorageBreakdownResult | null>(null);
+  let persistenceStatus = $state<StoragePersistenceStatus>('unsupported');
   let isOptimizing = $state<boolean>(false);
   let optimizeMessage = $state<string | null>(null);
 
@@ -17,7 +21,20 @@
   });
 
   async function refreshBreakdown(): Promise<void> {
-    breakdown = await getStorageBreakdown();
+    const [b, health] = await Promise.all([
+      getStorageBreakdown(),
+      evaluateStorageHealth({ requestPersist: false }),
+    ]);
+    breakdown = b;
+    persistenceStatus = health.persistenceStatus;
+  }
+
+  async function handleRequestPersistence(): Promise<void> {
+    const res = await requestPersistentStorage();
+    persistenceStatus = res.status;
+    optimizeMessage = res.persisted
+      ? 'Persistent storage enabled.'
+      : 'Browser declined persistent storage; use Backup Export regularly.';
   }
 
   function formatBytes(bytes: number): string {
@@ -58,6 +75,17 @@
       <span class="text-xs font-bold uppercase tracking-wider text-slate-300">
         IndexedDB Storage Health
       </span>
+      <span class="px-1.5 py-0.5 rounded text-[10px] font-mono border {persistenceStatus === 'granted'
+        ? 'bg-emerald-950/60 text-emerald-300 border-emerald-700/60'
+        : persistenceStatus === 'denied'
+          ? 'bg-amber-950/60 text-amber-300 border-amber-700/60'
+          : 'bg-slate-950 text-slate-400 border-slate-700'}">
+        {persistenceStatus === 'granted'
+          ? 'Persistent'
+          : persistenceStatus === 'denied'
+            ? 'Evictable'
+            : 'Best-Effort'}
+      </span>
     </div>
     {#if breakdown}
       <span class="font-mono text-xs text-slate-400">
@@ -86,14 +114,26 @@
       {/if}
     </span>
 
-    <button
-      onclick={handleOptimize}
-      disabled={isOptimizing}
-      class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 font-semibold transition-colors disabled:opacity-50 text-[11px] flex items-center gap-1 border border-slate-700"
-    >
-      <span>🧹</span>
-      <span>{isOptimizing ? 'Optimizing...' : 'Optimize Storage'}</span>
-    </button>
+    <div class="flex items-center gap-1.5">
+      {#if persistenceStatus === 'denied'}
+        <button
+          type="button"
+          onclick={handleRequestPersistence}
+          class="px-2 py-1 rounded bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 font-semibold transition-colors text-[11px] border border-amber-700/60"
+        >
+          Protect Storage
+        </button>
+      {/if}
+      <button
+        type="button"
+        onclick={handleOptimize}
+        disabled={isOptimizing}
+        class="px-2.5 py-1 rounded bg-slate-800 hover:bg-slate-700 text-amber-400 font-semibold transition-colors disabled:opacity-50 text-[11px] flex items-center gap-1 border border-slate-700"
+      >
+        <span>🧹</span>
+        <span>{isOptimizing ? 'Optimizing...' : 'Optimize Storage'}</span>
+      </button>
+    </div>
   </div>
 
   {#if optimizeMessage}

@@ -47,8 +47,8 @@ describe('Roadmap Item 8: Self-Hosting, CI Hardening & Non-Theatre Tests', () =>
     const ciYml = readRepoFile('.github/workflows/ci.yml');
     expect(ciYml).toContain('npx --prefix frontend tsc -p frontend/tsconfig.json --noEmit');
     expect(ciYml).toContain('npm --prefix frontend test');
-    expect(ciYml).toContain('cargo check --manifest-path src-tauri/Cargo.toml --all-targets');
-    expect(ciYml).toContain('cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings');
+    expect(ciYml).toContain('cargo check --workspace --all-targets');
+    expect(ciYml).toContain('cargo clippy --workspace --all-targets -- -D warnings');
     expect(ciYml).toContain('npm run test:e2e:ci');
   });
 

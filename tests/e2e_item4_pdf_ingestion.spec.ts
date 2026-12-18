@@ -105,18 +105,35 @@ test.describe('Roadmap Item 4: PDF Ingestion, Parsing & Batch Queue Resilience',
     await expect(modal.getByText(/Invalid PDF header/i)).toBeVisible();
     await expect(modal.getByText(/extracted 2 monsters, 1 spells/i)).toBeVisible();
 
-    // Retry Failed re-queues only the 2 failed entries without dropping Done state
+    // Clear Finished removes ONLY Done entries while preserving Failed (and needs_ocr) retryable items
+    await expect(modal.getByRole('button', { name: 'Export Pack' })).toBeVisible();
+    await modal.getByRole('button', { name: 'Clear Finished' }).click();
+    await expect(modal.getByText('Done', { exact: true })).toHaveCount(0);
+    await expect(modal.getByText('Failed', { exact: true })).toHaveCount(2);
+
+    // Retry Failed re-queues the 2 preserved failed items cleanly
     const retryBtn = modal.getByRole('button', { name: 'Retry Failed' });
     await expect(retryBtn).toBeVisible();
     await retryBtn.click();
     await expect(modal.getByText('2 items ready to ingest')).toBeVisible();
     await expect(modal.getByText('Queued', { exact: true })).toHaveCount(2);
-    await expect(modal.getByText('Done', { exact: true })).toHaveCount(1);
 
-    // Clear Finished removes completed entry while leaving queued items intact
-    await modal.getByRole('button', { name: 'Clear Finished' }).click();
-    await expect(modal.getByText('Done', { exact: true })).toHaveCount(0);
-    await expect(modal.getByText('Queued', { exact: true })).toHaveCount(2);
+    // Verify extracted Ash Wyvern is live in Monster Manual UI and persists across reload
+    await modal.getByRole('button', { name: 'Close Ingestion Modal' }).click();
+    await expect(modal).toBeHidden();
+    await sidebar.getByRole('button', { name: /Bestiary/i }).first().click();
+    await sidebar.getByRole('button', { name: /Monster Manual/i }).click();
+    await expect(page.getByText('Ash Wyvern').first()).toBeVisible({ timeout: 10000 });
+
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    const skipAfterReload = page.locator('[role="dialog"] button', { hasText: /Skip/i }).first();
+    if (await skipAfterReload.isVisible()) {
+      await skipAfterReload.click();
+    }
+    const reloadedSidebar = page.locator('aside[aria-label="Workspace Navigation Sidebar"]');
+    await reloadedSidebar.getByRole('button', { name: /Bestiary/i }).first().click();
+    await reloadedSidebar.getByRole('button', { name: /Monster Manual/i }).click();
+    await expect(page.getByText('Ash Wyvern').first()).toBeVisible({ timeout: 10000 });
 
     expect(pageErrors).toEqual([]);
   });

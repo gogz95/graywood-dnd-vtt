@@ -23,7 +23,15 @@ export type SyncMessage = (
   | { type: 'REQUEST_INITIAL_STATE' }
   | { type: 'SYNC_FULL_STATE'; payload: CanvasStateSnapshot }
   | { type: 'TOKEN_MOVE'; tokenId: string; x: number; y: number }
-  | { type: 'GRID_UPDATE'; gridSize: number; gridColor: string }
+  | {
+      type: 'GRID_UPDATE';
+      gridSize: number;
+      gridColor: string;
+      offsetX?: number;
+      offsetY?: number;
+      physicalPpi?: number;
+      feetPerSquare?: number;
+    }
   | { type: 'MAP_TEXTURE_UPDATE'; url: string; width: number; height: number }
   | { type: 'WALL_GEOMETRY_UPDATE'; mapId: string; walls: any[] }
   | { type: 'FOG_UPDATE'; polygons: Array<Array<{ x: number; y: number }>> }

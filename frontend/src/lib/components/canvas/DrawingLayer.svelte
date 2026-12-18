@@ -9,6 +9,10 @@
     renderDrawingOnPixi,
     isPointNearDrawing,
   } from './drawingRenderHelper';
+  import {
+    isVisibleForRole,
+    shouldRenderAtZoom,
+  } from '../../canvas/labelVisibilityLod';
 
   interface Props {
     pixiApp: Application | null;
@@ -133,9 +137,10 @@
 
   // ── Reactive Re-Rendering Effect ───────────────────────────────────────────
   $effect(() => {
-    // Re-render when drawings change or parent container becomes available
+    // Re-render when drawings, perspective, or zoom level change
     const _ = drawingStore.drawings;
     const __ = isDmView;
+    const ___ = viewportZoom;
     if (parentContainer && (!sharedDrawingContainer || !dmDrawingContainer)) {
       initPixiContainers();
     }
@@ -172,16 +177,18 @@
     dmDrawingContainer.addChild(dmT);
 
     for (const d of drawingStore.drawings) {
-      if (d.minZoom !== undefined && viewportZoom < d.minZoom) continue;
-      if (d.type === 'text' && (d.fontSize ?? 14) * viewportZoom < 6) continue;
-      const isPlayerVisible =
-        d.layer === 'shared' ||
-        d.layer === 'players' ||
-        (d.layer === 'shared-on-reveal' && d.revealed === true);
-      if (isPlayerVisible) {
-        renderDrawingOnPixi(sharedG, sharedT, d);
+      if (
+        !shouldRenderAtZoom(viewportZoom, {
+          minZoom: d.minZoom,
+          baseFontSize: d.type === 'text' ? d.fontSize || 18 : undefined,
+        })
+      ) {
+        continue;
+      }
+      if (isVisibleForRole(d, false)) {
+        renderDrawingOnPixi(sharedG, sharedT, d, viewportZoom);
       } else if (isDmView) {
-        renderDrawingOnPixi(dmG, dmT, d);
+        renderDrawingOnPixi(dmG, dmT, d, viewportZoom);
       }
     }
   }
@@ -671,6 +678,31 @@
             Clear…
           </button>
         </div>
+
+        {#if isDmView && drawingStore.drawings.some((d) => d.layer === 'shared-on-reveal')}
+          <div class="pt-1.5 border-t border-slate-800 space-y-1 max-h-24 overflow-y-auto">
+            <div class="text-[10px] font-semibold text-emerald-300">Reveal Controls</div>
+            {#each drawingStore.drawings.filter((d) => d.layer === 'shared-on-reveal') as revItem (revItem.id)}
+              <div class="flex items-center justify-between gap-2 text-[10px] bg-slate-950/70 px-2 py-1 rounded border border-slate-800">
+                <span class="truncate text-slate-300">
+                  {revItem.type === 'text' ? revItem.text : revItem.type}
+                </span>
+                <button
+                  type="button"
+                  onclick={() =>
+                    revItem.revealed
+                      ? drawingStore.hideDrawing(revItem.id)
+                      : drawingStore.revealDrawing(revItem.id)}
+                  class="px-1.5 py-0.5 rounded font-semibold border {revItem.revealed
+                    ? 'bg-emerald-950 text-emerald-300 border-emerald-700'
+                    : 'bg-slate-800 text-slate-300 border-slate-700'}"
+                >
+                  {revItem.revealed ? 'Hide' : 'Reveal'}
+                </button>
+              </div>
+            {/each}
+          </div>
+        {/if}
       </div>
     {/if}
   </div>

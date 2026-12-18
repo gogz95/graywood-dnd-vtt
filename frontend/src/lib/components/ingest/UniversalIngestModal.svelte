@@ -21,6 +21,7 @@
   let isSeeding = $state(false);
   let resetSuccessMessage = $state<string | null>(null);
   let seedSuccessMessage = $state<string | null>(null);
+  let isReviewOpen = $state(false);
 
   async function handleSeedFullSrd() {
     isSeeding = true;
@@ -396,12 +397,31 @@
                     <div class="text-[10px] text-rose-400 flex items-center gap-1 mt-0.5">
                       <span>✕</span> {item.error || 'Ingestion error'}
                     </div>
+                  {:else if item.status === 'needs_ocr'}
+                    <div class="text-[10px] text-amber-300 flex items-center gap-1 mt-0.5">
+                      <span>👁️</span> {item.needsOcrReason || item.resultSummary || 'Low text density — scanned PDF requires OCR'}
+                    </div>
+                  {:else if item.status === 'cancelled'}
+                    <div class="text-[10px] text-slate-400 flex items-center gap-1 mt-0.5">
+                      <span>⏹</span> {item.message || 'Cancelled'}
+                    </div>
+                  {/if}
+
+                  {#if item.checkpointPage || item.durationMs !== undefined}
+                    <div class="text-[9px] font-mono text-slate-500 mt-0.5 flex items-center gap-2">
+                      {#if item.checkpointPage}
+                        <span>Checkpoint p.{item.checkpointPage}{#if item.totalPages}/{item.totalPages}{/if}</span>
+                      {/if}
+                      {#if item.durationMs !== undefined}
+                        <span>{item.durationMs}ms</span>
+                      {/if}
+                    </div>
                   {/if}
                 </div>
               </div>
 
-              <!-- Status Badge -->
-              <div class="shrink-0 flex items-center gap-2">
+              <!-- Status Badge & Per-Item Controls -->
+              <div class="shrink-0 flex items-center gap-1.5">
                 {#if item.status === 'queued'}
                   <span class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-400 border border-slate-700">
                     Queued
@@ -428,11 +448,144 @@
                     Failed
                   </span>
                 {/if}
+
+                {#if item.status === 'queued' || item.status === 'processing'}
+                  <button
+                    type="button"
+                    onclick={() => ingestPipelineStore.cancelItem(item.id)}
+                    aria-label="Cancel {item.name}"
+                    class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 hover:bg-rose-950/60 text-slate-300 hover:text-rose-300 border border-slate-700 transition-colors"
+                  >
+                    Cancel
+                  </button>
+                {/if}
+                {#if item.status === 'error' || item.status === 'cancelled' || item.status === 'needs_ocr'}
+                  <button
+                    type="button"
+                    onclick={() => ingestPipelineStore.retryItem(item.id)}
+                    aria-label="Retry {item.name}"
+                    class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-950/50 hover:bg-amber-900/60 text-amber-300 border border-amber-800/60 transition-colors"
+                  >
+                    Retry
+                  </button>
+                {/if}
+                {#if item.status === 'done' || item.status === 'error' || item.status === 'cancelled' || item.status === 'needs_ocr'}
+                  <button
+                    type="button"
+                    onclick={() => ingestPipelineStore.forceRescanItem(item.id)}
+                    aria-label="Force re-scan {item.name}"
+                    class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors"
+                    title="Clear checkpoint and re-scan from page 1"
+                  >
+                    Re-scan
+                  </button>
+                {/if}
               </div>
             </div>
           {/each}
         {/if}
       </div>
+
+      <!-- ═════════════════════════════════════════════════════════════════════
+           4B. STAGED PACK REVIEW GATE (Staged -> Approved / Rejected)
+      ══════════════════════════════════════════════════════════════════════ -->
+      {#if isReviewOpen}
+        <div class="border-t border-slate-800 bg-slate-950/80 p-4 space-y-3 max-h-60 overflow-y-auto shrink-0" data-testid="staged-review-panel">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 text-[11px]">
+              {#each [
+                { id: 'all', label: 'All', count: ingestPipelineStore.stagedReviewCounts.all },
+                { id: 'staged', label: 'Staged', count: ingestPipelineStore.stagedReviewCounts.staged },
+                { id: 'approved', label: 'Approved', count: ingestPipelineStore.stagedReviewCounts.approved },
+                { id: 'rejected', label: 'Rejected', count: ingestPipelineStore.stagedReviewCounts.rejected },
+              ] as pill}
+                <button
+                  type="button"
+                  onclick={() => (ingestPipelineStore.reviewFilter = pill.id as 'all' | 'staged' | 'approved' | 'rejected')}
+                  class="px-2 py-0.5 rounded font-semibold border transition-colors {ingestPipelineStore.reviewFilter === pill.id
+                    ? 'bg-indigo-950 text-indigo-200 border-indigo-500/60'
+                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'}"
+                >
+                  {pill.label} ({pill.count})
+                </button>
+              {/each}
+            </div>
+            <div class="flex items-center gap-1.5 text-[11px]">
+              <button
+                type="button"
+                onclick={() => ingestPipelineStore.approveAllStaged()}
+                class="px-2 py-0.5 rounded bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-800/60 font-semibold"
+              >
+                Approve All
+              </button>
+              <button
+                type="button"
+                onclick={() => ingestPipelineStore.rejectAllStaged()}
+                class="px-2 py-0.5 rounded bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 border border-rose-800/60 font-semibold"
+              >
+                Reject All
+              </button>
+              <button
+                type="button"
+                onclick={() => ingestPipelineStore.promoteApprovedStagedPack()}
+                class="px-2.5 py-0.5 rounded bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
+              >
+                Promote Approved
+              </button>
+            </div>
+          </div>
+
+          {#if ingestPipelineStore.stagedValidationErrors.length > 0}
+            <div class="p-2 rounded-lg bg-rose-950/60 border border-rose-800 text-rose-300 text-[11px]">
+              {ingestPipelineStore.stagedValidationErrors.join(' · ')}
+            </div>
+          {/if}
+
+          {#if ingestPipelineStore.lastPromotionSummary}
+            <div class="p-2 rounded-lg bg-emerald-950/60 border border-emerald-800 text-emerald-300 text-[11px]">
+              {ingestPipelineStore.lastPromotionSummary}
+            </div>
+          {/if}
+
+          {#if ingestPipelineStore.filteredStagedEntities.length === 0}
+            <div class="text-[11px] text-slate-500 text-center py-2">No staged entities match this review filter.</div>
+          {:else}
+            <div class="space-y-1">
+              {#each ingestPipelineStore.filteredStagedEntities as entity (entity.id)}
+                <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px]">
+                  <div class="min-w-0 flex items-center gap-2">
+                    <span class="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 font-mono uppercase text-[9px]">{entity.entityType}</span>
+                    <span class="font-semibold text-slate-200 truncate">{entity.name}</span>
+                    <span class="text-[10px] font-mono text-slate-500 shrink-0">
+                      p.{entity.provenance.page} · {entity.provenance.source_hash.slice(0, 8)} · {entity.provenance.licenseTier}
+                    </span>
+                  </div>
+                  <div class="shrink-0 flex items-center gap-1">
+                    <button
+                      type="button"
+                      onclick={() => ingestPipelineStore.setStagedEntityReviewStatus(entity.id, 'approved')}
+                      class="px-1.5 py-0.5 rounded text-[10px] font-semibold border {(entity.reviewStatus ?? 'staged') === 'approved'
+                        ? 'bg-emerald-900 text-emerald-200 border-emerald-600'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'}"
+                    >
+                      Approve
+                    </button>
+                    <button
+                      type="button"
+                      onclick={() => ingestPipelineStore.setStagedEntityReviewStatus(entity.id, 'rejected')}
+                      class="px-1.5 py-0.5 rounded text-[10px] font-semibold border {(entity.reviewStatus ?? 'staged') === 'rejected'
+                        ? 'bg-rose-900 text-rose-200 border-rose-600'
+                        : 'bg-slate-800 text-slate-400 border-slate-700'}"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
 
       <!-- ═════════════════════════════════════════════════════════════════════
            5. FOOTER & BATCH EXECUTION BAR
@@ -472,7 +625,19 @@
             </button>
           {/if}
 
-          {#if ingestPipelineStore.doneCount > 0 && !ingestPipelineStore.isProcessing}
+          {#if (ingestPipelineStore.doneCount > 0 || ingestPipelineStore.stagedEntities.length > 0) && !ingestPipelineStore.isProcessing}
+            <button
+              type="button"
+              onclick={async () => {
+                if (!isReviewOpen && ingestPipelineStore.stagedEntities.length === 0) {
+                  await ingestPipelineStore.stageCurrentPackForReview();
+                }
+                isReviewOpen = !isReviewOpen;
+              }}
+              class="px-3 py-1.5 rounded-xl text-xs font-semibold text-indigo-300 hover:text-indigo-200 bg-indigo-950/40 hover:bg-indigo-900/50 border border-indigo-800/60 transition-colors"
+            >
+              {isReviewOpen ? 'Hide Review' : 'Review Staged'}
+            </button>
             <button
               type="button"
               onclick={async () => {

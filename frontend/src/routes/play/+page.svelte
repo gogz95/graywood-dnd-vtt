@@ -244,6 +244,15 @@
       if (raw) {
         const parsed = JSON.parse(raw);
         partyRoster = Array.isArray(parsed) ? parsed : [];
+        if (character && Array.isArray(parsed)) {
+          const updatedSelf = parsed.find((m: any) => m?.id === character!.id);
+          if (updatedSelf) {
+            if (typeof updatedSelf.hpCurrent === 'number') character.hpCurrent = updatedSelf.hpCurrent;
+            if (typeof updatedSelf.hpMax === 'number') character.hpMax = updatedSelf.hpMax;
+            if (typeof updatedSelf.tempHp === 'number') character.tempHp = updatedSelf.tempHp;
+            if (typeof updatedSelf.isOrbSealed === 'boolean') character.isOrbSealed = updatedSelf.isOrbSealed;
+          }
+        }
       }
     } catch {
       partyRoster = [];
@@ -539,8 +548,42 @@
       }
     };
 
+    const handleCharacterSync = (e: Event) => {
+      const detail = (e as CustomEvent<{
+        character_id?: string;
+        character_name?: string;
+        current_hp?: number;
+        temp_hp?: number;
+        spell_slots?: Record<string, { total?: number; used?: number }>;
+      }>).detail;
+      if (!detail || !character) return;
+      const matchesId = detail.character_id && detail.character_id === character.id;
+      const matchesName =
+        detail.character_name &&
+        detail.character_name.toLowerCase() === character.name.toLowerCase();
+      if (!matchesId && !matchesName) return;
+
+      if (typeof detail.current_hp === 'number') {
+        character.hpCurrent = detail.current_hp;
+      }
+      if (typeof detail.temp_hp === 'number') {
+        character.tempHp = detail.temp_hp;
+      }
+      if (detail.spell_slots && typeof detail.spell_slots === 'object') {
+        for (const [lvlStr, slotData] of Object.entries(detail.spell_slots)) {
+          const lvl = Number(lvlStr);
+          const existing = spellSlots.find((s) => s.level === lvl);
+          if (existing && slotData) {
+            if (typeof slotData.total === 'number') existing.total = slotData.total;
+            if (typeof slotData.used === 'number') existing.used = slotData.used;
+          }
+        }
+      }
+    };
+
     window.addEventListener('vtt:roster-updated', handleRosterUpdate);
     window.addEventListener('vtt:inventory-updated', handleInventoryUpdate);
+    window.addEventListener('vtt:character-sync', handleCharacterSync);
 
     // 6. Resilient Networking: periodic 15-second heartbeat ping over the session channel
     const heartbeatTimer = setInterval(() => {
@@ -581,11 +624,16 @@
     };
 
     const unbindHotkeys = hotkeyManager.init();
+    const detachAudioSync = audioEngine.attachRemoteSyncListener({
+      allowDmOnly: false,
+      guard: () => isAuthenticated,
+    });
 
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('online', handleOnline);
 
     return () => {
+      detachAudioSync();
       companionSyncUnsubscribe?.();
       companionSyncUnsubscribe = null;
       unbindHotkeys();
@@ -601,6 +649,7 @@
       window.removeEventListener('vtt:black-orb-toggle', handleBlackOrbToggle);
       window.removeEventListener('vtt:roster-updated', handleRosterUpdate);
       window.removeEventListener('vtt:inventory-updated', handleInventoryUpdate);
+      window.removeEventListener('vtt:character-sync', handleCharacterSync);
     };
   });
 

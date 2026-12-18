@@ -6,34 +6,28 @@ RUN npm ci --prefix frontend
 COPY frontend ./frontend
 RUN npm --prefix frontend run build
 
-# Stage 2: Build headless Rust Axum server binary
+# Stage 2: Build headless Rust Axum server binary (no WebKitGTK/GTK/Tauri required)
 FROM rust:1.85-bookworm AS rust-builder
 RUN apt-get update && apt-get install -y --no-install-recommends \
     pkg-config \
     libssl-dev \
-    libwebkit2gtk-4.1-dev \
-    libgtk-3-dev \
-    libayatana-appindicator3-dev \
-    librsvg2-dev \
   && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
 COPY src-tauri ./src-tauri
 COPY --from=frontend-builder /src/frontend/dist ./frontend/dist
-RUN cargo build --release --manifest-path src-tauri/Cargo.toml --bin graywood_server
+RUN cargo build --release -p graywood-server --bin graywood_server
 
 # Stage 3: Minimal runtime image
 FROM debian:bookworm-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     curl \
-    libwebkit2gtk-4.1-0 \
-    libgtk-3-0 \
-    libayatana-appindicator3-1 \
-    librsvg2-2 \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
-COPY --from=rust-builder /src/src-tauri/target/release/graywood_server /usr/local/bin/graywood_server
+COPY --from=rust-builder /src/target/release/graywood_server /usr/local/bin/graywood_server
 COPY --from=frontend-builder /src/frontend/dist /app/dist
 
 RUN mkdir -p /data/campaign /data/assets /data/plugins /data/backups /data/campaigns

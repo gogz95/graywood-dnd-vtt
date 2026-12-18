@@ -121,3 +121,30 @@ export function renderOverheadRoofCanopy(
   }
   ctx.restore();
 }
+
+/**
+ * Releases cached image elements and revokes any blob: object URLs on overhead roof tiles.
+ */
+export function disposeOverheadRoofTiles(tiles: OverheadRoofTile[]): number {
+  if (!tiles || tiles.length === 0) return 0;
+  let disposed = 0;
+  for (const tile of tiles) {
+    if (tile.imageUrl && tile.imageUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(tile.imageUrl);
+      } catch (err) {
+        console.warn('[OverheadTileLayer] Failed revoking tile blob URL:', err);
+      }
+    }
+    if (tile.image) {
+      try {
+        tile.image.src = '';
+      } catch {
+        // ignore detached image cleanup error
+      }
+      tile.image = null;
+    }
+    disposed++;
+  }
+  return disposed;
+}

@@ -2,6 +2,11 @@
 // Shared Rendering & Hit-Testing Utilities for Freehand Drawings, Vector Shapes, and Text Annotations
 
 import type { DrawingElement } from '../../types/drawing';
+import {
+  computeClampedWorldFontSize,
+  isVisibleForRole,
+  shouldRenderAtZoom,
+} from '../../canvas/labelVisibilityLod';
 import { Graphics, Container, Text } from 'pixi.js';
 
 export function parseHexColor(hexStr: string, defaultHex = 0xef4444): number {
@@ -17,7 +22,8 @@ export function parseHexColor(hexStr: string, defaultHex = 0xef4444): number {
 export function renderDrawingOnPixi(
   graphics: Graphics,
   textContainer: Container,
-  d: DrawingElement
+  d: DrawingElement,
+  zoom = 1.0
 ) {
   const strokeColor = parseHexColor(d.strokeColor);
   const strokeWidth = d.strokeWidth || 4;
@@ -108,11 +114,12 @@ export function renderDrawingOnPixi(
       join: 'round',
     });
   } else if (d.type === 'text') {
+    const clampedSize = computeClampedWorldFontSize(d.fontSize || 18, zoom);
     const pixiText = new Text({
       text: d.text || '',
       style: {
         fontFamily: 'system-ui, -apple-system, sans-serif',
-        fontSize: d.fontSize || 18,
+        fontSize: clampedSize,
         fontWeight: 'bold',
         fill: parseHexColor(d.color || '#ffffff'),
         stroke: { color: 0x000000, width: 3 },
@@ -129,12 +136,20 @@ export function renderDrawingOnPixi(
 export function renderSharedDrawingsOnCanvas2D(
   ctx: CanvasRenderingContext2D,
   drawings: DrawingElement[],
-  _zoom = 1.0
+  zoom = 1.0
 ) {
   if (!drawings || drawings.length === 0) return;
 
   for (const d of drawings) {
-    if (d.layer !== 'shared') continue;
+    if (!isVisibleForRole(d, false)) continue;
+    if (
+      !shouldRenderAtZoom(zoom, {
+        minZoom: d.minZoom,
+        baseFontSize: d.type === 'text' ? d.fontSize || 18 : undefined,
+      })
+    ) {
+      continue;
+    }
 
     ctx.save();
     ctx.globalAlpha = d.alpha ?? 1.0;
@@ -200,11 +215,12 @@ export function renderSharedDrawingsOnCanvas2D(
       ctx.lineTo(endX - headLen * Math.cos(angle + arrowAngle), endY - headLen * Math.sin(angle + arrowAngle));
       ctx.stroke();
     } else if (d.type === 'text') {
-      ctx.font = `bold ${d.fontSize || 18}px system-ui, -apple-system, sans-serif`;
+      const clampedSize = computeClampedWorldFontSize(d.fontSize || 18, zoom);
+      ctx.font = `bold ${clampedSize}px system-ui, -apple-system, sans-serif`;
       ctx.fillStyle = d.color || '#ffffff';
       ctx.shadowColor = '#000000';
       ctx.shadowBlur = 4;
-      ctx.fillText(d.text, d.x, d.y + (d.fontSize || 18));
+      ctx.fillText(d.text, d.x, d.y + clampedSize);
     }
 
     ctx.restore();

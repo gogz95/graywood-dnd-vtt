@@ -9,12 +9,14 @@ export interface VideoPlaybackOptions {
   muted?: boolean;
   playbackRate?: number;
   autoPlay?: boolean;
+  revokeBlobOnDispose?: boolean;
 }
 
 export class VideoBackgroundRenderer {
   private videoEl: HTMLVideoElement | null = null;
   private texture: Texture | null = null;
   private sprite: Sprite | null = null;
+  private ownedBlobUrl: string | null = null;
   private isDestroyed: boolean = false;
   private onFrameUpdate?: (video: HTMLVideoElement) => void;
   private contextLostHandler: (() => void) | null = null;
@@ -26,7 +28,7 @@ export class VideoBackgroundRenderer {
   }
 
   private bindContextListeners() {
-    if (typeof window === 'undefined') return;
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
     this.contextLostHandler = () => {
       this.pause();
     };
@@ -62,7 +64,12 @@ export class VideoBackgroundRenderer {
         muted = true, // Strict guard: muted by default
         playbackRate = 1.0,
         autoPlay = true,
+        revokeBlobOnDispose = true,
       } = options;
+
+      if (typeof videoSource === 'string' && videoSource.startsWith('blob:') && revokeBlobOnDispose) {
+        this.ownedBlobUrl = videoSource;
+      }
 
       let el: HTMLVideoElement;
       if (typeof videoSource === 'string') {
@@ -189,21 +196,43 @@ export class VideoBackgroundRenderer {
   }
 
   /**
-   * Cleans up textures and stops media playback without memory leak.
+   * Cleans up textures, owned blob URLs, and stops media playback without memory leak.
    */
   public cleanup(): void {
     if (this.videoEl) {
-      this.videoEl.pause();
-      this.videoEl.removeAttribute('src');
-      this.videoEl.load();
+      this.videoEl.onloadedmetadata = null;
+      this.videoEl.onerror = null;
+      try {
+        this.videoEl.pause?.();
+        this.videoEl.removeAttribute?.('src');
+        this.videoEl.load?.();
+      } catch (err) {
+        console.warn('[VideoBackgroundRenderer] Failed resetting video element:', err);
+      }
       this.videoEl = null;
     }
+    if (this.ownedBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.ownedBlobUrl);
+      } catch (err) {
+        console.warn('[VideoBackgroundRenderer] Failed revoking video blob URL:', err);
+      }
+      this.ownedBlobUrl = null;
+    }
     if (this.sprite) {
-      this.sprite.destroy({ children: true });
+      try {
+        this.sprite.destroy({ children: true });
+      } catch (err) {
+        console.warn('[VideoBackgroundRenderer] Failed destroying video sprite:', err);
+      }
       this.sprite = null;
     }
     if (this.texture) {
-      this.texture.destroy(true);
+      try {
+        this.texture.destroy(true);
+      } catch (err) {
+        console.warn('[VideoBackgroundRenderer] Failed destroying video texture:', err);
+      }
       this.texture = null;
     }
   }
@@ -213,7 +242,7 @@ export class VideoBackgroundRenderer {
    */
   public destroy(): void {
     this.isDestroyed = true;
-    if (typeof window !== 'undefined') {
+    if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
       if (this.contextLostHandler) {
         window.removeEventListener('webglcontextlost', this.contextLostHandler);
       }
@@ -221,6 +250,8 @@ export class VideoBackgroundRenderer {
         window.removeEventListener('webglcontextrestored', this.contextRestoredHandler);
       }
     }
+    this.contextLostHandler = null;
+    this.contextRestoredHandler = null;
     this.cleanup();
   }
 }

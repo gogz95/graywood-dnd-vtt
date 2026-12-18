@@ -21,7 +21,14 @@ export interface SystemBusPayloads {
   DAMAGE_APPLIED: { tokenId: string; targetName: string; damage: number; nextHp: number; tempHpDepleted: number };
   REST_COMPLETED: { characterId: string; restType: 'short' | 'long'; hpRestored: number; hdSpent?: number; hdRecovered?: number };
   HANDOUT_SHARED: { id: string; title: string; playerContent: string; imageUrl?: string };
-  STORAGE_QUOTA_WARNING: { usageBytes: number; quotaBytes: number; usagePercent: number };
+  STORAGE_QUOTA_WARNING: {
+    usageBytes: number;
+    quotaBytes: number;
+    usagePercent: number;
+    persisted?: boolean;
+    warningReason?: 'quota_tight' | 'persistence_denied' | 'both' | null;
+    message?: string | null;
+  };
   ROLL_3D_DICE: { formula: string } | string;
 }
 

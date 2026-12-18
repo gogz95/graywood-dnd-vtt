@@ -676,9 +676,25 @@ export function handleIncomingWsEvent(event: WsEvent | any): boolean {
       }
       break;
 
+    case 'ATLAS_PIN_UPDATE':
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('vtt:atlas-pin-update', { detail: event }));
+      }
+      break;
+
     case 'PROP_UPDATE':
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('vtt:prop-update', { detail: event }));
+      }
+      break;
+
+    case 'SOUNDBOARD_TRIGGER':
+    case 'SOUNDBOARD_STOP':
+    case 'SOUNDBOARD_PRESET':
+    case 'AUDIO_PLAY':
+    case 'AUDIO_STOP':
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(new CustomEvent('vtt:soundboard-sync', { detail: event }));
       }
       break;
 

@@ -55,8 +55,8 @@ function loadFromLocalStorage(): CustomItemDefinition[] {
         return parsed;
       }
     }
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('[compendiumStore] Failed reading custom items from localStorage:', err);
   }
   return inMemoryCustomItems;
 }
@@ -66,8 +66,8 @@ function saveToLocalStorage(items: CustomItemDefinition[]): void {
   if (typeof localStorage === 'undefined' || !localStorage?.setItem) return;
   try {
     localStorage.setItem(STORAGE_FALLBACK_KEY, JSON.stringify(items));
-  } catch {
-    // storage quota
+  } catch (err) {
+    console.warn('[compendiumStore] Failed saving custom items to localStorage:', err);
   }
 }
 
@@ -97,7 +97,8 @@ export async function getCustomItems(): Promise<CustomItemDefinition[]> {
         resolve(fallback);
       };
     });
-  } catch {
+  } catch (err) {
+    console.warn('[compendiumStore] IndexedDB read failed; falling back to localStorage:', err);
     const fallback = loadFromLocalStorage();
     customItemsStore.set(fallback);
     return fallback;
@@ -124,8 +125,8 @@ export async function addCustomItem(item: CustomItemDefinition): Promise<CustomI
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    // IndexedDB not available — handled gracefully by in-memory/localStorage
+  } catch (err) {
+    console.warn('[compendiumStore] IndexedDB write unavailable; retaining in-memory/localStorage:', err);
   }
 
   // Update in-memory store and localStorage
@@ -232,8 +233,8 @@ export async function deleteCustomItem(id: string): Promise<boolean> {
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    // handled gracefully
+  } catch (err) {
+    console.warn('[compendiumStore] IndexedDB delete failed:', err);
   }
 
   inMemoryCustomItems = inMemoryCustomItems.filter((i) => i.id !== id);
@@ -262,8 +263,8 @@ export async function clearCustomItems(): Promise<void> {
       req.onsuccess = () => resolve();
       req.onerror = () => reject(req.error);
     });
-  } catch {
-    // ignore
+  } catch (err) {
+    console.warn('[compendiumStore] IndexedDB clear failed:', err);
   }
 
   inMemoryCustomItems = [];
@@ -273,7 +274,9 @@ export async function clearCustomItems(): Promise<void> {
 
 // Initial bootstrap load in browser
 if (typeof window !== 'undefined') {
-  getCustomItems().catch(() => {});
+  getCustomItems().catch((err) => {
+    console.warn('[compendiumStore] Bootstrap load of custom items failed:', err);
+  });
 }
 
 import { compendiumStore } from './compendiumStore.svelte';

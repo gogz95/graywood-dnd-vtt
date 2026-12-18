@@ -256,6 +256,10 @@ test.describe('Roadmap Item 2: WebSocket & Companion Sync', () => {
         syncCount: 1,
       });
 
+    // Assert real rendered /play UI displays character name and synced HP update (19 / 32 HP)
+    await expect(page.getByRole('heading', { name: 'Kaelen' })).toBeVisible({ timeout: 10000 });
+    await expect(page.getByText('19 / 32 HP')).toBeVisible({ timeout: 10000 });
+
     // Wrong PIN clears credentials and keeps auth locked
     await page.goto('/play?pin=0000');
     await expect

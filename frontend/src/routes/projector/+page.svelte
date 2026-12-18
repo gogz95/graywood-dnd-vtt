@@ -43,6 +43,7 @@
   import { drawingStore } from '../../lib/stores/drawingStore.svelte';
   import { renderSharedDrawingsOnCanvas2D } from '../../lib/components/canvas/drawingRenderHelper';
   import { lockToOneInchScale } from '../../lib/canvas/viewportEngine';
+  import { audioEngine } from '../../lib/audio/AudioEngine';
   import {
     projectorSyncService,
     filterPlayerVisibleTokens,
@@ -106,6 +107,7 @@
   let animTime = $state(0);
   let activeVisionPolygons = $state<VisionPolygonResult[]>([]);
   let cleanupSync: (() => void) | null = null;
+  let detachAudioSync: (() => void) | null = null;
   let activeHandout = $state<HandoutPayload | null>(null);
 
   // Tabletop 1-inch physical calibration & TV orientation
@@ -254,6 +256,8 @@
       physicalPpi = clampFinite(Number(savedPpi), 20, 400, 96);
     }
 
+    detachAudioSync = audioEngine.attachRemoteSyncListener({ allowDmOnly: false });
+
     cleanupSync = initProjectorSyncListener((msg: SyncMessage) => {
       switch (msg.type) {
         case 'SYNC_FULL_STATE': {
@@ -291,6 +295,9 @@
         }
         case 'GRID_UPDATE': {
           canvasStore.applyRemoteGrid(msg.gridSize, msg.gridColor);
+          if (typeof msg.physicalPpi === 'number' && Number.isFinite(msg.physicalPpi)) {
+            applyPhysicalScale(msg.physicalPpi);
+          }
           break;
         }
         case 'MAP_TEXTURE_UPDATE': {
@@ -409,12 +416,20 @@
         cleanupSync = null;
         fn();
       }
+      if (detachAudioSync) {
+        detachAudioSync();
+        detachAudioSync = null;
+      }
       unsubBroadcaster();
       if (rafId) cancelAnimationFrame(rafId);
     };
   });
 
   onDestroy(() => {
+    if (detachAudioSync) {
+      detachAudioSync();
+      detachAudioSync = null;
+    }
     if (cleanupSync) {
       const fn = cleanupSync;
       cleanupSync = null;

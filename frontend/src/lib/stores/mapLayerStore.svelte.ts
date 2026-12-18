@@ -1,7 +1,10 @@
 // src/lib/stores/mapLayerStore.svelte.ts
-// Multi-floor Z-level scene manager and active floor tracking
+// Multi-floor Z-level scene manager, active floor tracking & persistent per-floor fog masks
 
 import type { GridConfig } from '../services/gridCalibration';
+import { safeStorageGetItem, safeStorageRemoveItem, safeStorageSetItem } from '../utils/safeStorage';
+
+export const FLOOR_FOG_STORAGE_KEY = 'vtt_floor_fog_masks_v1';
 
 export interface MapFloor {
   id: string;
@@ -20,6 +23,43 @@ class MapLayerStore {
 
   activeFloor = $derived(this.floors[this.activeFloorIndex] ?? null);
 
+  constructor() {
+    this.hydratePersistedFogs();
+  }
+
+  hydratePersistedFogs(): void {
+    const raw = safeStorageGetItem(FLOOR_FOG_STORAGE_KEY);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [floorId, cells] of Object.entries(parsed)) {
+          if (typeof floorId === 'string' && Array.isArray(cells)) {
+            this.floorFogMap.set(
+              floorId,
+              cells.filter((c): c is string => typeof c === 'string')
+            );
+          }
+        }
+      }
+    } catch {
+      // ignore corrupt persisted floor fog
+    }
+  }
+
+  private persistFloorFogs(): void {
+    const payload: Record<string, string[]> = {};
+    for (const [k, v] of this.floorFogMap.entries()) {
+      payload[k] = v;
+    }
+    safeStorageSetItem(FLOOR_FOG_STORAGE_KEY, JSON.stringify(payload));
+  }
+
+  resetPersistedFloorFogs(): void {
+    this.floorFogMap.clear();
+    safeStorageRemoveItem(FLOOR_FOG_STORAGE_KEY);
+  }
+
   saveFloorFog(floorId: string, fog: string[]) {
     if (!floorId) return;
     this.floorFogMap.set(floorId, [...fog]);
@@ -27,6 +67,7 @@ class MapLayerStore {
     if (target) {
       target.fogExplored = [...fog];
     }
+    this.persistFloorFogs();
   }
 
   getFloorFog(floorId: string): string[] {
@@ -39,6 +80,7 @@ class MapLayerStore {
     this.floors.push(floor);
     if (floor.fogExplored) {
       this.floorFogMap.set(floor.id, [...floor.fogExplored]);
+      this.persistFloorFogs();
     }
     this.activeFloorIndex = this.floors.length - 1;
     if (typeof window !== 'undefined') {
@@ -70,6 +112,7 @@ class MapLayerStore {
       const [removed] = this.floors.splice(index, 1);
       if (removed) {
         this.floorFogMap.delete(removed.id);
+        this.persistFloorFogs();
       }
       if (this.activeFloorIndex >= this.floors.length) {
         this.activeFloorIndex = Math.max(0, this.floors.length - 1);

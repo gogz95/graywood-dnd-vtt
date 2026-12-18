@@ -1,15 +1,4 @@
-pub mod api;
 pub mod commands;
-pub mod db;
-pub mod extractor;
-pub mod ingestion;
-pub mod migrations;
-pub mod models;
-pub mod server;
-pub mod services;
-pub mod sourcebook;
-pub mod state;
-pub mod systems;
 
 pub use commands::{
     compile_sourcebook_pdf, crawl_sourcebooks, export_campaign_archive_cmd, export_vttbundle_cmd,
@@ -25,14 +14,7 @@ pub use commands::{
     SaveMapVectorRequest, SeedCompendiumResult, SyncPartyRestPayload, TableEntry, TableProvenance,
     WallColliderPayload, WorkspaceConfig, WorkspaceMetadata,
 };
-pub use db::{configure_and_migrate, init_database, init_in_memory_db, resolve_campaign_db_path};
-pub use migrations::{export_campaign_archive, run_versioned_migrations};
-pub use models::*;
-pub use server::{
-    bind_dynamic_listener, create_router, run_server, AppState, ServerError, WsEvent,
-    DEFAULT_SERVER_ADDR, LAN_ASSET_SERVER_ADDR,
-};
-pub use systems::*;
+pub use graywood_core::*;
 
 use tauri::Manager;
 
@@ -60,6 +42,6 @@ pub fn configure_single_instance<R: tauri::Runtime>(
         .plugin(init_single_instance())
         .plugin(tauri_plugin_dialog::init())
         .register_uri_scheme_protocol("graywood-asset", |_app, req| {
-            crate::services::workspace_manager::handle_asset_protocol_request(req)
+            graywood_core::services::workspace_manager::handle_asset_protocol_path(req.uri().path())
         })
 }

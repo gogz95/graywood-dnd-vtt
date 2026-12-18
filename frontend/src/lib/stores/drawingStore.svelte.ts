@@ -2,7 +2,24 @@
 // Central Svelte 5 Reactive Store for Freehand Drawings, Vector Shapes, and Text Annotations
 
 import type { DrawingElement, DrawingTool, DrawingLayerType } from '../types/drawing';
+import {
+  filterForRoleView,
+  isVisibleForRole,
+  shouldRenderAtZoom,
+} from '../canvas/labelVisibilityLod';
 import { sendWsEvent } from '../../stores/websocketStore';
+
+function isPlayerOnlyRoute(): boolean {
+  if (typeof window === 'undefined' || !window.location) return false;
+  const p = (window.location.pathname || '').toLowerCase();
+  return (
+    p.includes('/projector') ||
+    p.includes('/play') ||
+    p.includes('/mobile') ||
+    p.includes('/portal') ||
+    p.includes('/display')
+  );
+}
 
 const STORAGE_PREFIX = 'vtt_map_drawings_';
 
@@ -64,14 +81,10 @@ class DrawingStore {
   }
 
   updateDrawing(id: string, updates: Partial<DrawingElement>, emitWs = true) {
-    let targetDrawing: DrawingElement | null = null;
-    this.drawings = this.drawings.map((d) => {
-      if (d.id === id) {
-        targetDrawing = { ...d, ...updates } as DrawingElement;
-        return targetDrawing;
-      }
-      return d;
-    });
+    this.drawings = this.drawings.map((d) =>
+      d.id === id ? ({ ...d, ...updates } as DrawingElement) : d
+    );
+    const targetDrawing = this.drawings.find((d) => d.id === id);
     if (this.currentMapKey) {
       this.persistToLocalStorage(this.currentMapKey);
     }
@@ -80,6 +93,7 @@ class DrawingStore {
         type: 'DRAWING_UPDATE',
         action: 'upsert',
         drawing: targetDrawing,
+        layer: targetDrawing.layer,
       });
     }
   }
@@ -100,6 +114,21 @@ class DrawingStore {
 
   revealDrawing(id: string, emitWs = true) {
     this.updateDrawing(id, { revealed: true }, emitWs);
+  }
+
+  hideDrawing(id: string, emitWs = true) {
+    this.updateDrawing(id, { revealed: false }, emitWs);
+  }
+
+  getVisibleDrawings(isDmView: boolean, zoom = 1.0): DrawingElement[] {
+    return this.drawings.filter(
+      (d) =>
+        isVisibleForRole(d, isDmView) &&
+        shouldRenderAtZoom(zoom, {
+          minZoom: d.minZoom,
+          baseFontSize: d.type === 'text' ? d.fontSize || 18 : undefined,
+        })
+    );
   }
 
   clearDrawings(layer: DrawingLayerType | 'all' = 'all', emitWs = true) {
@@ -147,16 +176,30 @@ class DrawingStore {
     this.persistToLocalStorage(mapKey);
   }
 
-  private handleRemoteUpdate(payload: any) {
+  handleRemoteUpdate(payload: any, isDmContext = !isPlayerOnlyRoute()) {
     if (!payload || !payload.action) return;
     const { action, drawing, drawings, drawing_id, layer } = payload;
 
     if (action === 'upsert' && drawing) {
+      if (!isDmContext && !isVisibleForRole(drawing, false)) {
+        this.drawings = this.drawings.filter((d) => d.id !== drawing.id);
+        if (this.currentMapKey) this.persistToLocalStorage(this.currentMapKey);
+        return;
+      }
       const idx = this.drawings.findIndex((d) => d.id === drawing.id);
       if (idx >= 0) {
         this.drawings[idx] = drawing;
       } else {
         this.drawings = [...this.drawings, drawing];
+      }
+      if (this.currentMapKey) this.persistToLocalStorage(this.currentMapKey);
+    } else if (action === 'hide' && drawing_id) {
+      if (!isDmContext) {
+        this.drawings = this.drawings.filter((d) => d.id !== drawing_id);
+      } else {
+        this.drawings = this.drawings.map((d) =>
+          d.id === drawing_id ? { ...d, revealed: false } : d
+        );
       }
       if (this.currentMapKey) this.persistToLocalStorage(this.currentMapKey);
     } else if (action === 'delete' && drawing_id) {
@@ -170,7 +213,7 @@ class DrawingStore {
       }
       if (this.currentMapKey) this.persistToLocalStorage(this.currentMapKey);
     } else if (action === 'sync' && Array.isArray(drawings)) {
-      this.drawings = drawings;
+      this.drawings = isDmContext ? drawings : filterForRoleView(drawings, false);
       if (this.currentMapKey) this.persistToLocalStorage(this.currentMapKey);
     }
   }
