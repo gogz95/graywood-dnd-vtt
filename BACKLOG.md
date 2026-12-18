@@ -13,21 +13,23 @@
 ---
 
 ## P0 — Critical (CI & Baseline)
-- [ ] **Sync `package-lock.json` & Playwright CI:** Resolve `npm ci` `EUSAGE` (`@types/rbush@4.0.0`, `polygon-clipping@0.15.7`, `rbush@4.0.1`, `robust-predicates@3.0.3`, `splaytree@3.2.4`, `quickselect@3.0.0`) and re-verify `ubuntu-latest` Playwright CI (run #89).
+- [ ] **Sync `package-lock.json` & Playwright CI:** Root (`72ab0c45`) and frontend (`347d1858`) lockfiles synced and verified locally (`npm ci`, `npm ci --prefix frontend`, `test:e2e:ci`); awaiting remote `ubuntu-latest` GitHub Actions Playwright CI confirmation.
 - [ ] **GitHub Actions runner resilience:** Harden CI workflow resilience around `macos-latest` capacity notices.
 - [ ] **Live dual-process E2E smoke check:** Add a live Chromium + real `graywood_server` E2E smoke check covering real `/ws` and `/ws/companion` frames.
 
 ## P1 — High (Hygiene, Error Visibility & Reference Sheet)
-- [ ] **Remove remaining `ALEAMOS` labels:** Neutralize `ALEAMOS COMPANION` heading in `frontend/src/routes/play/+page.svelte:973` and `5e Aleamos Character Sheet` tooltip in `frontend/src/lib/components/party/PartyRosterView.svelte:1020`.
-- [ ] **Update stale SRD attribution comments:** Replace `5e-bits/5e-database` comments in `frontend/src/lib/services/combatResolution.ts:248` and `src-tauri/src/services/pdf_importer.rs:233` with `5e-bits/5e-srd-api`.
-- [ ] **Surface swallowed SQLite errors:** Replace `let _ = conn.execute(...)` in `src-tauri/src/server/companion_hub.rs`, `src-tauri/src/server/routes/campaign_dir.rs`, and `src-tauri/src/server/routes/ws.rs` with explicit error logging or HTTP/WS error handling.
-- [ ] **Reference sheet structural upgrade:** Structural upgrade of `vtt_architectural_references.md` (tracked as a cross-doc follow-up).
+- [x] **Remove remaining `ALEAMOS` labels:** Neutralized `ALEAMOS COMPANION` heading and labels in `frontend/src/routes/play/+page.svelte` and `5e Aleamos Character Sheet` tooltip/labels in `frontend/src/lib/components/party/PartyRosterView.svelte` (`347d1858`).
+- [x] **Update stale SRD attribution comments:** Replaced `5e-bits/5e-database` comments in `frontend/src/lib/services/combatResolution.ts` and `src-tauri/src/services/pdf_importer.rs` with `5e-bits/5e-srd-api` (noting `5e-database` archived Oct 2, 2026) (`347d1858`).
+- [x] **Surface swallowed SQLite errors:** Replaced `let _ = conn.execute(...)` in `src-tauri/src/server/companion_hub.rs`, `src-tauri/src/server/routes/campaign_dir.rs`, and `src-tauri/src/server/routes/ws.rs` with explicit error logging or HTTP/JSON error handling (`347d1858`).
+- [x] **Reference sheet structural upgrade:** Structural upgrade of `VTT_ARCHITECTURAL_REFERENCES.md` completed with standardized license/reuse tiers, status, target, and action columns (`fef3271a`).
 
 ## P2 — Medium (Hardening, Ergonomics, Self-Hosting & Release)
 - [ ] **Secondary frontend `catch {}` cleanup:** Replace remaining empty/comment-only `catch {}` blocks in `compendiumStore.ts`, `uiTheme.svelte.ts`, `combatResolution.ts`, `campaignStore.svelte.ts`, `chatStore.svelte.ts`, and `audioEngine.ts` with contextual `console.warn` / recovery handling.
-- [ ] **Tabletop & companion ergonomics:** Add optional PPI/inch grid scaling, browser storage backup/eviction reminders, and verify PIN reconnect + `AudioContext` / Screen Wake Lock on `/play` and `/mobile`.
-- [ ] **Headless Docker server hardening:** Wire `GRAYWOOD_CAMPAIGN_DIR` in `src-tauri/src/bin/graywood_server.rs`, evaluate feature-gating `tauri` in `src-tauri/Cargo.toml` so headless Docker images do not require GTK/WebKit libs, and verify `docker compose up --build` on a live Docker daemon.
-- [ ] **Legacy E2E triage & release readiness:** Triage the 51 legacy theatre `tests/*.spec.ts` specs outside `test:e2e:ci` (`force: true` / `.catch(() => ...)`); verify magic-byte/schema validation consistency, `git status` cleanliness, and `CREDITS.md`/changelog entries before tagging a release.
+- [ ] **Checkpointed, resumable PDF-to-VTT compilation:** Support slow/thorough first-time compile with bounded page windows + overlap, 2-column reconstruction, `needs_ocr` tagging, staged `pack.manifest.json` + `entities.jsonl` + FTS5 review gate, queue error retention + `taskId` correlation + timeouts, and native statblock extraction wiring.
+- [ ] **SFX libraries & soundboard mapping:** Add SFX catalog indexing, JSON pad presets, a single Web Audio bus with user-gesture unlock and ducking, and WebSocket sync.
+- [ ] **Battlemap formats & rendering:** Support static raster, animated video + GPU disposal, tiled/modular maps, UVTT/vector walls & lighting, multi-floor/fog masks, optional PPI/inch grid calibration, and browser storage backup/eviction reminders.
+- [ ] **Text & visibility layers:** Add canvas labels/pins, handouts, and callouts with `dm` / `players` / `shared-on-reveal` visibility controls and LOD culling.
+- [ ] **Companion, self-hosting & release checks:** Verify PIN reconnect and `AudioContext` / Screen Wake Lock on `/play` and `/mobile`; wire `GRAYWOOD_CAMPAIGN_DIR` in `src-tauri/src/bin/graywood_server.rs`, evaluate feature-gating `tauri` in `src-tauri/Cargo.toml`, and verify `docker compose up --build` on a live Docker daemon; triage the 51 legacy theatre `tests/*.spec.ts` specs outside `test:e2e:ci` (`force: true` / `.catch(() => ...)`); verify magic-byte/schema validation consistency, `git status` cleanliness, and `CREDITS.md`/changelog entries before tagging a release.
 
 ## P3 — Low / Feature Upgrades (`MIT` / `Apache-2.0` / `ISC` Only, w/ Credit)
 - [ ] **Fuzzy search:** Integrate `leeoniya/uFuzzy` search in `CommandPalette.svelte` and `CompendiumBrowser.svelte`.
